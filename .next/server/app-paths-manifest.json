@@ -1,7 +1,0 @@
-{
-  "/page": "app/page.js",
-  "/lobby/[code]/page": "app/lobby/[code]/page.js",
-  "/results/[code]/page": "app/results/[code]/page.js",
-  "/duel/[code]/page": "app/duel/[code]/page.js",
-  "/favicon.ico/route": "app/favicon.ico/route.js"
-}
