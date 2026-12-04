@@ -1,7 +1,5 @@
 export type TeamSide = "A" | "B";
 
-export type RoomStatus = "lobby" | "dueling" | "voting" | "finished";
-
 export type ChallengeCategory =
   | "roast-battle"
   | "business-pitch"
@@ -15,55 +13,100 @@ export interface Challenge {
   text: string;
 }
 
-export interface User {
+export type Plan = "free" | "pro" | "god";
+export type ProfileSource = "cloud" | "local";
+export type DuelMode = "pvp" | "boss";
+export type DuelStatus =
+  | "waiting"
+  | "active"
+  | "judging"
+  | "finished"
+  | "cancelled";
+export type WinnerSide = "p1" | "p2";
+
+export interface PlayerProfile {
   id: string;
   username: string;
+  coins: number;
+  rank: string;
+  plan: Plan;
+  lastBonusAt: string | null;
+  lastReliefAt: string | null;
   createdAt: string;
+  source: ProfileSource;
 }
 
-export interface Room {
-  id: string;
-  code: string; // 6 digits
-  hostId: string | null;
-  status: RoomStatus;
-  challengeId: string | null;
-  createdAt: string;
-}
-
-export interface Team {
-  id: string;
-  roomId: string;
-  side: TeamSide; // A = Team 1 (yellow), B = Team 2 (blue)
-  userId: string;
-  aiModel: string | null;
+export interface DuelPlayer {
+  id: string | null;
+  name: string;
+  plan: Plan;
   prompt: string | null;
-  answer: string | null;
+  score: number | null;
 }
 
-export interface Vote {
-  id: string;
-  roomId: string;
-  teamId: string;
-  voterId: string;
-  createdAt: string;
-}
-
-export interface DuelRequest {
-  prompt: string;
-  aiModel: string;
+export interface Duel {
+  code: string;
+  mode: DuelMode;
+  status: DuelStatus;
+  stake: number;
   challenge: string;
-}
-
-export interface DuelResponse {
-  reply: string;
+  player1: DuelPlayer;
+  player2: DuelPlayer;
+  winnerSide: WinnerSide | null;
+  roast: string | null;
+  reason: string | null;
+  judgeModel: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  source: ProfileSource;
 }
 
 export interface JudgeRequest {
-  answerA: string;
-  answerB: string;
+  challenge: string;
+  p1Prompt: string;
+  p2Prompt: string;
+  p1Name: string;
+  p2Name: string;
+  plan?: Plan;
 }
 
-export interface JudgeResponse {
-  winner: TeamSide;
+export interface JudgeResult {
+  p1_score: number;
+  p2_score: number;
+  winner: WinnerSide;
+  roast_for_loser: string;
   reason: string;
+}
+
+export interface JudgeMeta {
+  engine: "gemini" | "fallback";
+  model: string;
+}
+
+export interface LeaderboardPlayer {
+  username: string;
+  coins: number;
+  rank: string;
+  plan: Plan;
+  createdAt: string;
+}
+
+export interface RecentDuel {
+  code: string;
+  player1Name: string;
+  player2Name: string;
+  player1Score: number | null;
+  player2Score: number | null;
+  winnerSide: WinnerSide | null;
+  stake: number;
+  mode: DuelMode;
+  challenge: string;
+  finishedAt: string;
+}
+
+export interface BossReply {
+  name: string;
+  prompt: string;
+  engine: "gemini" | "fallback";
 }

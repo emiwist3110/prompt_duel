@@ -1,69 +1,267 @@
 import { NextResponse } from "next/server";
-import type { JudgeResponse, TeamSide } from "@/lib/types";
+import { judgeLocally } from "@/lib/fallback-judge";
+import { judgeModelForPlan } from "@/lib/economy";
+import type { JudgeResult, Plan, WinnerSide } from "@/lib/types";
 
-function scoreAnswer(answer: string): number {
-  const text = answer.trim();
-  const words = text.split(/\s+/).filter(Boolean).length;
-  const sentences = (text.match(/[.!?]+/g) ?? []).length;
+export const runtime = "nodejs";
+export const maxDuration = 30;
 
-  let score = Math.min(words, 50) / 10;
-
-  if (words >= 18) score += 1;
-  if (words > 90) score -= 2;
-  if (/\d/.test(text)) score += 0.75;
-  if (/[!?]/.test(text)) score += 0.5;
-  if (sentences >= 2 && sentences <= 5) score += 1;
-  if (sentences > 8) score -= 0.5;
-  if (/[“”"']/.test(text)) score += 0.25;
-
-  return score;
+interface JudgeBody {
+  challenge?: unknown;
+  p1Prompt?: unknown;
+  p2Prompt?: unknown;
+  p1Name?: unknown;
+  p2Name?: unknown;
+  plan?: unknown;
 }
 
-const REASONS: Record<TeamSide, string[]> = {
-  A: [
-    "Team Yellow lands the sharper, more specific answer. Team Blue has energy, but Yellow gives the crowd a line worth repeating.",
-    "Team Yellow wastes fewer words and sticks the landing. Blue’s answer is solid, just not as memorable.",
-    "Team Yellow reads like it was written for this exact challenge. Blue brought a good answer to a sharper fight.",
-  ],
-  B: [
-    "Team Blue has the sharper angle and the cleaner finish. Team Yellow is close, but Blue gives the crowd more to remember.",
-    "Team Blue makes every word work harder. Yellow’s answer is fine; Blue’s is the one people will quote.",
-    "Team Blue takes the risk and earns it. Team Yellow plays it safe, and the crowd rarely rewards safe.",
-  ],
-};
+interface GeminiResponse {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{ text?: string }>;
+    };
+  }>;
+}
 
-function pickReason(winner: TeamSide): string {
-  const options = REASONS[winner];
-  return options[Math.floor(Math.random() * options.length)];
+function text(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+function planFrom(value: unknown): Plan {
+  return value === "pro" || value === "god" ? value : "free";
+}
+
+function extractJson(raw: string): Record<string, unknown> | null {
+  const cleaned = raw.replace(/```(?:json)?/gi, "").trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start === -1 || end === -1 || end <= start) return null;
+
+  try {
+    const parsed: unknown = JSON.parse(cleaned.slice(start, end + 1));
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function score(value: unknown, fallback: number): number {
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(number)));
+}
+
+function validate(
+  parsed: Record<string, unknown> | null,
+  fallback: JudgeResult,
+): JudgeResult {
+  if (!parsed) return fallback;
+
+  let p1 = score(parsed.p1_score, fallback.p1_score);
+  let p2 = score(parsed.p2_score, fallback.p2_score);
+  let winner: WinnerSide =
+    parsed.winner === "p1" || parsed.winner === "p2"
+      ? parsed.winner
+      : p1 >= p2
+        ? "p1"
+        : "p2";
+
+  if (p1 === p2) {
+    if (winner === "p1") {
+      if (p1 < 100) p1 += 1;
+      else p2 = Math.max(0, p2 - 1);
+    } else {
+      if (p2 < 100) p2 += 1;
+      else p1 = Math.max(0, p1 - 1);
+    }
+  } else {
+    winner = p1 > p2 ? "p1" : "p2";
+  }
+
+  const roast =
+    text(parsed.roast_for_loser, 420) || fallback.roast_for_loser;
+  const reason = text(parsed.reason, 620) || fallback.reason;
+
+  return {
+    p1_score: p1,
+    p2_score: p2,
+    winner,
+    roast_for_loser: roast.startsWith("Roast Mode")
+      ? roast
+      : `Roast Mode: ${roast}`,
+    reason,
+  };
+}
+
+function buildPrompt(input: {
+  challenge: string;
+  p1Prompt: string;
+  p2Prompt: string;
+  p1Name: string;
+  p2Name: string;
+}): string {
+  return `You are "Judge Obodo", the hilarious and sharp Naija judge for a game called Prompt Duel.
+
+The challenge both players were given:
+"""${input.challenge}"""
+
+Player 1 (${input.p1Name}) submitted this prompt:
+"""${input.p1Prompt}"""
+
+Player 2 (${input.p2Name}) submitted this prompt:
+"""${input.p2Prompt}"""
+
+Judge the PROMPTS, not the answers. The better prompt is the one most likely to make an AI produce a creative, clear, effective response to the challenge.
+
+Score each prompt from 0 to 100 using these three things equally:
+- Creativity: original angle, vivid specifics, memorable language.
+- Clarity: easy to understand, focused, no confusion.
+- Effectiveness: would the AI know exactly what to do and deliver something useful?
+
+Personality:
+- Funny, warm, confident Naija energy.
+- Use light Nigerian flavour (jollof, danfo, NEPA, abeg, wahala) when it fits naturally.
+- Roast the loser playfully, never with slurs, body-shaming, tribal attacks or real cruelty.
+- Keep the roast to 1-2 sentences and the reason to 2-3 sentences.
+
+Hard rules:
+- Scores must be different. If they are tied, pick the prompt with the sharper hook and make its score one point higher.
+- winner must be "p1" if p1_score is higher, otherwise "p2".
+- Return ONLY valid JSON. No markdown fences, no commentary.
+- The JSON must have exactly these keys:
+{"p1_score": number, "p2_score": number, "winner": "p1" or "p2", "roast_for_loser": string, "reason": string}`;
+}
+
+async function callGemini(
+  model: string,
+  key: string,
+  prompt: string,
+): Promise<Record<string, unknown> | null> {
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(key)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.9,
+          maxOutputTokens: 900,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "OBJECT",
+            properties: {
+              p1_score: { type: "INTEGER" },
+              p2_score: { type: "INTEGER" },
+              winner: { type: "STRING", enum: ["p1", "p2"] },
+              roast_for_loser: { type: "STRING" },
+              reason: { type: "STRING" },
+            },
+            required: [
+              "p1_score",
+              "p2_score",
+              "winner",
+              "roast_for_loser",
+              "reason",
+            ],
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(20_000),
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(`Gemini ${model} returned ${response.status}`);
+  }
+
+  const data = (await response.json()) as GeminiResponse;
+  const raw =
+    data.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text ?? "")
+      .join("") ?? "";
+
+  return extractJson(raw);
 }
 
 export async function POST(request: Request) {
-  const body = await request.json().catch(() => null);
-  const fields = [body?.answerA, body?.answerB];
+  let body: JudgeBody;
 
-  if (!fields.every((value) => typeof value === "string" && value.trim() !== "")) {
+  try {
+    body = (await request.json()) as JudgeBody;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const challenge = text(body.challenge, 500);
+  const p1Prompt = text(body.p1Prompt, 600);
+  const p2Prompt = text(body.p2Prompt, 600);
+  const p1Name = text(body.p1Name, 40) || "Player 1";
+  const p2Name = text(body.p2Name, 40) || "Player 2";
+  const plan = planFrom(body.plan);
+
+  if (!challenge || !p1Prompt || !p2Prompt) {
     return NextResponse.json(
-      { error: "answerA and answerB are required strings" },
+      { error: "challenge, p1Prompt and p2Prompt are required." },
       { status: 400 },
     );
   }
 
-  const answerA: string = body.answerA;
-  const answerB: string = body.answerB;
-  const scoreA = scoreAnswer(answerA);
-  const scoreB = scoreAnswer(answerB);
+  const fallback = judgeLocally({
+    challenge,
+    p1Prompt,
+    p2Prompt,
+    p1Name,
+    p2Name,
+  });
 
-  let winner: TeamSide;
-  if (Math.abs(scoreA - scoreB) < 0.01) {
-    winner = Math.random() < 0.5 ? "A" : "B";
-  } else {
-    winner = scoreA > scoreB ? "A" : "B";
+  const key = (process.env.GEMINI_API_KEY ?? "").trim();
+  if (!key || key.includes("your-gemini")) {
+    return NextResponse.json(fallback, {
+      headers: {
+        "x-judge-engine": "fallback",
+        "x-judge-model": "local-judge",
+      },
+    });
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 450 + Math.random() * 350));
+  const preferredModel = judgeModelForPlan(plan);
+  const prompt = buildPrompt({
+    challenge,
+    p1Prompt,
+    p2Prompt,
+    p1Name,
+    p2Name,
+  });
 
-  return NextResponse.json<JudgeResponse>({
-    winner,
-    reason: pickReason(winner),
+  const models =
+    preferredModel === "gemini-2.0-flash"
+      ? [preferredModel]
+      : [preferredModel, "gemini-2.0-flash"];
+
+  for (const model of models) {
+    try {
+      const parsed = await callGemini(model, key, prompt);
+      const result = validate(parsed, fallback);
+      return NextResponse.json(result, {
+        headers: {
+          "x-judge-engine": "gemini",
+          "x-judge-model": model,
+        },
+      });
+    } catch (cause) {
+      console.warn(`Gemini judge failed on ${model}.`, cause);
+    }
+  }
+
+  return NextResponse.json(fallback, {
+    headers: {
+      "x-judge-engine": "fallback",
+      "x-judge-model": "local-judge",
+    },
   });
 }

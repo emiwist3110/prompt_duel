@@ -2,71 +2,72 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 let client: SupabaseClient | null = null;
 
-/** Created on first use, so a build without env vars does not crash. */
-export function getSupabase(): SupabaseClient {
+function envValue(name: string): string {
+  return (process.env[name] ?? "").trim();
+}
+
+/**
+ * The app must still run as a local game before Supabase is configured.
+ * Placeholder values from .env.example are treated as "not configured".
+ */
+export function isSupabaseConfigured(): boolean {
+  const url = envValue("NEXT_PUBLIC_SUPABASE_URL");
+  const key = envValue("NEXT_PUBLIC_SUPABASE_ANON_KEY");
+
+  return (
+    url.startsWith("https://") &&
+    !url.includes("your-project-ref") &&
+    key.length > 20 &&
+    !key.includes("your-anon-key")
+  );
+}
+
+export function getSupabase(): SupabaseClient | null {
+  if (!isSupabaseConfigured()) return null;
   if (client) return client;
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  client = createClient(
+    envValue("NEXT_PUBLIC_SUPABASE_URL"),
+    envValue("NEXT_PUBLIC_SUPABASE_ANON_KEY"),
+    {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false,
+      },
+    },
+  );
 
-  if (!url || !anonKey) {
-    throw new Error(
-      "Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY",
-    );
-  }
-
-  client = createClient(url, anonKey);
   return client;
 }
 
-/*
-Planned schema. NOT applied yet: run it in the Supabase SQL editor later.
+/**
+ * Cloud mode uses Supabase anonymous auth. If the project has anonymous
+ * sign-ins disabled (or the network is down), callers fall back to local mode.
+ */
+export async function ensureCloudSession(): Promise<SupabaseClient | null> {
+  const supabase = getSupabase();
+  if (!supabase) return null;
 
-create table users (
-  id          uuid primary key default gen_random_uuid(),
-  username    text not null check (char_length(username) between 2 and 20),
-  created_at  timestamptz not null default now()
-);
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
 
-create table rooms (
-  id            uuid primary key default gen_random_uuid(),
-  code          text not null unique check (code ~ '^[0-9]{6}$'),
-  host_id       uuid references users(id) on delete set null,
-  status        text not null default 'lobby'
-                check (status in ('lobby', 'dueling', 'voting', 'finished')),
-  challenge_id  text,
-  created_at    timestamptz not null default now()
-);
+    if (session) return supabase;
 
--- One row per player on a side.
-create table teams (
-  id        uuid primary key default gen_random_uuid(),
-  room_id   uuid not null references rooms(id) on delete cascade,
-  side      text not null check (side in ('A', 'B')),
-  user_id   uuid not null references users(id) on delete cascade,
-  ai_model  text,
-  prompt    text,
-  answer    text,
-  unique (room_id, side),
-  unique (room_id, user_id),
-  unique (id, room_id)
-);
+    const { error } = await supabase.auth.signInAnonymously();
+    if (error) {
+      console.warn(
+        "Supabase anonymous sign-in failed. Enable Anonymous Sign-ins in the Supabase dashboard to use cloud mode.",
+        error.message,
+      );
+      return null;
+    }
 
--- One vote per voter per room; the team must belong to that room.
-create table votes (
-  id          uuid primary key default gen_random_uuid(),
-  room_id     uuid not null references rooms(id) on delete cascade,
-  team_id     uuid not null,
-  voter_id    uuid not null references users(id) on delete cascade,
-  created_at  timestamptz not null default now(),
-  unique (room_id, voter_id),
-  foreign key (team_id, room_id) references teams(id, room_id) on delete cascade
-);
-
--- Enable Row Level Security. With no policies, the anon key can read and write
--- nothing, so add policies before wiring up the app.
-alter table users enable row level security;
-alter table rooms enable row level security;
-alter table teams enable row level security;
-alter table votes enable row level security;
-*/
+    return supabase;
+  } catch (cause) {
+    console.warn("Supabase is unreachable; using the local game.", cause);
+    return null;
+  }
+}

@@ -1,563 +1,392 @@
-import { CATEGORIES, getChallengesByCategory } from "./challenges";
-import { DEFAULT_MODEL_ID, makeRival } from "./ai-models";
-import type { ChallengeCategory, RoomStatus, TeamSide } from "./types";
+"use client";
 
-export interface GameTeam {
-  side: TeamSide;
-  playerName: string;
-  aiModel: string;
-  isBot: boolean;
-  prompt: string;
-  answer: string;
-}
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import { getRandomChallenge } from "./challenges";
+import {
+  cloudCancelDuel,
+  cloudClaimDailyBonus,
+  cloudClaimJudging,
+  cloudClaimRelief,
+  cloudCreateBossDuel,
+  cloudCreatePvpDuel,
+  cloudFinishDuel,
+  cloudGetDuel,
+  cloudJoinDuel,
+  cloudLeaderboard,
+  cloudLoadProfile,
+  cloudRecentDuels,
+  cloudSubmitPrompt,
+  cloudConfigured,
+} from "./cloud";
+import {
+  cancelLocalDuel,
+  claimLocalDailyBonus,
+  claimLocalJudging,
+  claimLocalRelief,
+  createLocalBossDuel,
+  createLocalPvpDuel,
+  DUEL_EVENT,
+  ensureLocalProfile,
+  finishLocalDuel,
+  getLocalProfile,
+  joinLocalDuel,
+  localDuel,
+  localLeaderboard,
+  localRecentDuels,
+  submitLocalPrompt,
+} from "./local-db";
+import { ensureCloudSession } from "./supabase";
+import type {
+  Duel,
+  DuelPlayer,
+  LeaderboardPlayer,
+  PlayerProfile,
+  RecentDuel,
+  WinnerSide,
+} from "./types";
 
-export interface GameJudge {
-  winner: TeamSide;
-  reason: string;
-}
-
-export interface GameResult {
-  votesA: number;
-  votesB: number;
-  judge: GameJudge;
-  winner: TeamSide;
-}
-
-export interface GameRoom {
-  code: string;
-  hostName: string;
-  status: RoomStatus;
-  category: ChallengeCategory;
-  challengeId: string | null;
-  challengeText: string | null;
-  teams: {
-    A: GameTeam;
-    B: GameTeam | null;
-  };
-  result: GameResult | null;
-  demoMode: boolean;
-  duelStartedAt: string | null;
-  finishedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface DuelHistoryEntry {
-  code: string;
-  category: ChallengeCategory;
-  winnerName: string;
-  loserName: string;
-  winnerIsBot: boolean;
-  loserIsBot: boolean;
-  finishedAt: string;
-}
-
-export interface LeaderboardEntry {
-  name: string;
-  wins: number;
-  points: number;
-  games: number;
-}
-
-export const TEAM_NAMES: Record<TeamSide, string> = {
-  A: "Team Yellow",
-  B: "Team Blue",
-};
-
-export const ROOM_EVENT = "prompt-duel:room-updated";
-
-const ROOM_PREFIX = "prompt-duel:room:";
-const USERNAME_KEY = "prompt-duel:username";
-const ACTIVE_NAME_KEY = "prompt-duel:active-name";
-const HISTORY_KEY = "prompt-duel:history";
-
-const SEED_LEADERBOARD: LeaderboardEntry[] = [
-  { name: "Ada", wins: 7, points: 25, games: 10 },
-  { name: "Tobi", wins: 6, points: 22, games: 9 },
-  { name: "Zuri", wins: 5, points: 18, games: 8 },
-  { name: "Kai", wins: 4, points: 14, games: 7 },
-  { name: "Mide", wins: 2, points: 9, games: 5 },
-];
+const SOURCE_HINT_PREFIX = "prompt-duel:duel-source:";
 
 function hasStorage(): boolean {
   return typeof window !== "undefined" && !!window.localStorage;
 }
 
-function readJSON<T>(key: string): T | null {
+function readSourceHint(code: string): "cloud" | "local" | null {
   if (!hasStorage()) return null;
 
   try {
-    const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : null;
+    const value = window.localStorage.getItem(`${SOURCE_HINT_PREFIX}${code}`);
+    return value === "cloud" || value === "local" ? value : null;
   } catch {
     return null;
   }
 }
 
-function writeJSON(key: string, value: unknown): void {
+function rememberSource(code: string, source: "cloud" | "local"): void {
   if (!hasStorage()) return;
 
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    window.localStorage.setItem(`${SOURCE_HINT_PREFIX}${code}`, source);
   } catch {
-    // Storage can be full or blocked in private mode. The UI still works in-memory.
+    // Ignore blocked storage.
   }
 }
 
-function sameName(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
+export function cloudEnabled(): boolean {
+  return cloudConfigured();
 }
 
-export function roomStorageKey(code: string): string {
-  return `${ROOM_PREFIX}${code}`;
+export function normalizeCode(input: string): string | null {
+  const digits = input.toUpperCase().replace(/[^0-9]/g, "");
+  return /^\d{4}$/.test(digits) ? `DUEL-${digits}` : null;
 }
 
-export function getRoom(code: string): GameRoom | null {
-  if (!/^\d{6}$/.test(code)) return null;
-
-  const room = readJSON<GameRoom>(roomStorageKey(code));
-  if (!room || room.code !== code || !room.teams?.A) return null;
-
-  return room;
+export function sameId(a: string | null | undefined, b: string | null | undefined): boolean {
+  return Boolean(a && b && a === b);
 }
 
-export function saveRoom(room: GameRoom): GameRoom {
-  const next: GameRoom = { ...room, updatedAt: new Date().toISOString() };
-  writeJSON(roomStorageKey(next.code), next);
-
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent(ROOM_EVENT, { detail: { code: next.code } }),
-    );
-  }
-
-  return next;
-}
-
-export function getUsername(): string {
-  if (!hasStorage()) return "";
-
-  try {
-    // Each tab keeps its own active duelist so two tabs on one browser can
-    // play as different people without overwriting each other's identity.
-    const active = window.sessionStorage.getItem(ACTIVE_NAME_KEY);
-    if (active && active.trim().length >= 2) return active;
-
-    const remembered = window.localStorage.getItem(USERNAME_KEY) ?? "";
-    if (remembered.trim().length >= 2) {
-      window.sessionStorage.setItem(ACTIVE_NAME_KEY, remembered.trim());
-    }
-    return remembered;
-  } catch {
-    return "";
-  }
-}
-
-export function saveUsername(username: string): string {
-  const clean = username.trim().slice(0, 20);
-
-  if (hasStorage() && clean.length >= 2) {
-    try {
-      window.localStorage.setItem(USERNAME_KEY, clean);
-      window.sessionStorage.setItem(ACTIVE_NAME_KEY, clean);
-    } catch {
-      // Ignore blocked storage.
-    }
-  }
-
-  return clean;
-}
-
-export function findMySide(room: GameRoom, username: string): TeamSide | null {
-  const clean = username.trim();
-  if (!clean) return null;
-
-  if (sameName(room.teams.A.playerName, clean)) return "A";
-  if (room.teams.B && sameName(room.teams.B.playerName, clean)) return "B";
-
+export function sideOf(duel: Duel, profile: PlayerProfile): WinnerSide | null {
+  if (sameId(duel.player1.id, profile.id)) return "p1";
+  if (sameId(duel.player2.id, profile.id)) return "p2";
   return null;
 }
 
-function randomCode(): string {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    if (!getRoom(code)) return code;
+export function playerForSide(duel: Duel, side: WinnerSide): DuelPlayer {
+  return side === "p1" ? duel.player1 : duel.player2;
+}
+
+export function opponentForSide(duel: Duel, side: WinnerSide): DuelPlayer {
+  return side === "p1" ? duel.player2 : duel.player1;
+}
+
+export async function loadProfile(): Promise<PlayerProfile | null> {
+  if (cloudConfigured()) {
+    try {
+      const profile = await cloudLoadProfile();
+      if (profile) return profile;
+    } catch (cause) {
+      console.warn("Could not load the cloud profile; trying local mode.", cause);
+    }
   }
 
-  return String(Date.now()).slice(-6);
+  return getLocalProfile();
 }
 
-function randomCategory(): ChallengeCategory {
-  return CATEGORIES[Math.floor(Math.random() * CATEGORIES.length)];
-}
-
-function makeTeam(
-  side: TeamSide,
-  playerName: string,
-  aiModel: string,
-  isBot = false,
-): GameTeam {
-  return {
-    side,
-    playerName,
-    aiModel,
-    isBot,
-    prompt: "",
-    answer: "",
-  };
-}
-
-export function createRoom({
-  username,
-  aiModel = DEFAULT_MODEL_ID,
-}: {
-  username: string;
-  aiModel?: string;
-}): GameRoom {
-  const clean = saveUsername(username);
+export async function ensureProfile(username: string): Promise<PlayerProfile> {
+  const clean = username.trim().slice(0, 20);
   if (clean.length < 2) {
     throw new Error("Choose a duel name with at least 2 characters.");
   }
 
-  const now = new Date().toISOString();
-  const room: GameRoom = {
-    code: randomCode(),
-    hostName: clean,
-    status: "lobby",
-    category: randomCategory(),
-    challengeId: null,
-    challengeText: null,
-    teams: {
-      A: makeTeam("A", clean, aiModel),
-      B: null,
-    },
-    result: null,
-    demoMode: false,
-    duelStartedAt: null,
-    finishedAt: null,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  return saveRoom(room);
-}
-
-export function joinRoom({
-  code,
-  username,
-  aiModel = DEFAULT_MODEL_ID,
-}: {
-  code: string;
-  username: string;
-  aiModel?: string;
-}): GameRoom {
-  const clean = saveUsername(username);
-  if (clean.length < 2) {
-    throw new Error("Choose a duel name with at least 2 characters.");
-  }
-  if (!/^\d{6}$/.test(code)) {
-    throw new Error("Enter the 6-digit room code.");
-  }
-
-  const existing = getRoom(code);
-
-  if (!existing) {
-    // Demo fallback: an unused code seats you against an AI rival so the
-    // whole flow can be played without a database or a second device.
-    const rival = makeRival();
-    const now = new Date().toISOString();
-    const room: GameRoom = {
-      code,
-      hostName: rival.name,
-      status: "lobby",
-      category: randomCategory(),
-      challengeId: null,
-      challengeText: null,
-      teams: {
-        A: makeTeam("A", rival.name, rival.aiModel, true),
-        B: makeTeam("B", clean, aiModel),
-      },
-      result: null,
-      demoMode: true,
-      duelStartedAt: null,
-      finishedAt: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    return saveRoom(room);
-  }
-
-  const mySide = findMySide(existing, clean);
-  if (mySide) return existing;
-
-  if (existing.status !== "lobby") {
-    throw new Error("That duel has already started.");
-  }
-
-  if (existing.teams.B) {
-    throw new Error("That duel is already full.");
-  }
-
-  const joined: GameRoom = {
-    ...existing,
-    teams: {
-      ...existing.teams,
-      B: makeTeam("B", clean, aiModel),
-    },
-  };
-
-  return saveRoom(joined);
-}
-
-export function setTeamModel(
-  code: string,
-  side: TeamSide,
-  aiModel: string,
-): GameRoom | null {
-  const room = getRoom(code);
-  if (!room || room.status !== "lobby") return null;
-
-  const team = room.teams[side];
-  if (!team || team.isBot) return null;
-
-  const teams = {
-    ...room.teams,
-    [side]: { ...team, aiModel },
-  } as GameRoom["teams"];
-
-  return saveRoom({ ...room, teams });
-}
-
-export function addDemoOpponent(code: string): GameRoom | null {
-  const room = getRoom(code);
-  if (!room || room.status !== "lobby" || room.teams.B) return null;
-
-  const rival = makeRival();
-  const teamB = makeTeam("B", rival.name, rival.aiModel, true);
-
-  return saveRoom({
-    ...room,
-    demoMode: true,
-    teams: { ...room.teams, B: teamB },
-  });
-}
-
-export function removeDemoOpponent(code: string): GameRoom | null {
-  const room = getRoom(code);
-  if (!room || room.status !== "lobby" || !room.teams.B?.isBot) return null;
-
-  return saveRoom({
-    ...room,
-    demoMode: room.demoMode && room.teams.A.isBot,
-    teams: { ...room.teams, B: null },
-  });
-}
-
-export function rerollCategory(code: string): GameRoom | null {
-  const room = getRoom(code);
-  if (!room || room.status !== "lobby") return null;
-
-  const options = CATEGORIES.filter((category) => category !== room.category);
-  const category = options[Math.floor(Math.random() * options.length)];
-
-  return saveRoom({ ...room, category });
-}
-
-export function startDuel(code: string): GameRoom {
-  const room = getRoom(code);
-  if (!room) throw new Error("Room not found.");
-  if (room.status !== "lobby") throw new Error("This duel already started.");
-  if (!room.teams.B) throw new Error("A rival must join before the duel starts.");
-
-  const pool = getChallengesByCategory(room.category);
-  const challenge = pool[Math.floor(Math.random() * pool.length)];
-  const now = new Date().toISOString();
-
-  const started: GameRoom = {
-    ...room,
-    status: "dueling",
-    challengeId: challenge.id,
-    challengeText: challenge.text,
-    duelStartedAt: now,
-    result: null,
-    finishedAt: null,
-    teams: {
-      A: { ...room.teams.A, prompt: "", answer: "" },
-      B: { ...room.teams.B, prompt: "", answer: "" },
-    },
-  };
-
-  return saveRoom(started);
-}
-
-export function saveDuelAnswers(
-  code: string,
-  mySide: TeamSide,
-  mine: { prompt: string; answer: string },
-  rival: { prompt: string; answer: string },
-): GameRoom | null {
-  const room = getRoom(code);
-  if (!room || room.status !== "dueling" || !room.teams.B) return null;
-
-  const teams = {
-    A:
-      mySide === "A"
-        ? { ...room.teams.A, ...mine }
-        : { ...room.teams.A, ...rival },
-    B:
-      mySide === "B"
-        ? { ...room.teams.B, ...mine }
-        : { ...room.teams.B, ...rival },
-  };
-
-  return saveRoom({ ...room, teams });
-}
-
-export function saveTeamAnswer(
-  code: string,
-  side: TeamSide,
-  answer: { prompt: string; answer: string },
-): GameRoom | null {
-  const room = getRoom(code);
-  if (!room || room.status !== "dueling") return null;
-
-  const team = room.teams[side];
-  if (!team) return null;
-
-  const teams = {
-    ...room.teams,
-    [side]: { ...team, ...answer },
-  } as GameRoom["teams"];
-
-  return saveRoom({ ...room, teams });
-}
-
-export function beginVoting(code: string): GameRoom | null {
-  const room = getRoom(code);
-  if (!room || room.status !== "dueling") return room;
-  if (!room.teams.A.answer || !room.teams.B?.answer) return room;
-
-  return saveRoom({ ...room, status: "voting" });
-}
-
-export function finishRoom(code: string, result: GameResult): GameRoom | null {
-  const room = getRoom(code);
-  if (!room) return null;
-
-  return saveRoom({
-    ...room,
-    status: "finished",
-    result,
-    finishedAt: new Date().toISOString(),
-  });
-}
-
-export function rematchRoom(code: string): GameRoom | null {
-  const room = getRoom(code);
-  if (!room) return null;
-
-  return saveRoom({
-    ...room,
-    status: "lobby",
-    challengeId: null,
-    challengeText: null,
-    result: null,
-    duelStartedAt: null,
-    finishedAt: null,
-    teams: {
-      A: { ...room.teams.A, prompt: "", answer: "" },
-      B: room.teams.B ? { ...room.teams.B, prompt: "", answer: "" } : null,
-    },
-  });
-}
-
-export function getHistory(): DuelHistoryEntry[] {
-  const raw = readJSON<DuelHistoryEntry[]>(HISTORY_KEY);
-  if (!Array.isArray(raw)) return [];
-
-  return [...raw].sort(
-    (a, b) =>
-      new Date(b.finishedAt).getTime() - new Date(a.finishedAt).getTime(),
-  );
-}
-
-export function recordResult(room: GameRoom): void {
-  if (room.status !== "finished" || !room.result || !room.teams.B) return;
-
-  const history = getHistory();
-  const finishedAt = room.finishedAt ?? new Date().toISOString();
-  const alreadyRecorded = history.some(
-    (entry) => entry.code === room.code && entry.finishedAt === finishedAt,
-  );
-  if (alreadyRecorded) return;
-
-  const winnerSide = room.result.winner;
-  const loserSide: TeamSide = winnerSide === "A" ? "B" : "A";
-  const winner = room.teams[winnerSide]!;
-  const loser = room.teams[loserSide]!;
-
-  history.unshift({
-    code: room.code,
-    category: room.category,
-    winnerName: winner.playerName,
-    loserName: loser.playerName,
-    winnerIsBot: winner.isBot,
-    loserIsBot: loser.isBot,
-    finishedAt,
-  });
-
-  writeJSON(HISTORY_KEY, history.slice(0, 50));
-}
-
-export function getLeaderboard(): LeaderboardEntry[] {
-  const board = new Map<string, LeaderboardEntry>();
-
-  for (const entry of SEED_LEADERBOARD) {
-    board.set(entry.name.toLowerCase(), { ...entry });
-  }
-
-  for (const entry of getHistory()) {
-    if (!entry.winnerIsBot) {
-      const key = entry.winnerName.toLowerCase();
-      const current = board.get(key) ?? {
-        name: entry.winnerName,
-        wins: 0,
-        points: 0,
-        games: 0,
-      };
-      board.set(key, {
-        ...current,
-        wins: current.wins + 1,
-        points: current.points + 3,
-        games: current.games + 1,
-      });
-    }
-
-    if (!entry.loserIsBot) {
-      const key = entry.loserName.toLowerCase();
-      const current = board.get(key) ?? {
-        name: entry.loserName,
-        wins: 0,
-        points: 0,
-        games: 0,
-      };
-      board.set(key, {
-        ...current,
-        points: current.points + 1,
-        games: current.games + 1,
-      });
+  if (cloudConfigured()) {
+    try {
+      const profile = await cloudLoadProfile(clean);
+      if (profile) return profile;
+    } catch (cause) {
+      console.warn("Cloud profile setup failed; using local mode.", cause);
     }
   }
 
-  return Array.from(board.values()).sort(
-    (a, b) =>
-      b.points - a.points ||
-      b.wins - a.wins ||
-      a.name.localeCompare(b.name),
-  );
+  return ensureLocalProfile(clean);
 }
 
-export function isMyName(entryName: string, username: string): boolean {
-  return sameName(entryName, username);
+export async function claimDailyBonus(profile: PlayerProfile): Promise<PlayerProfile> {
+  if (profile.source === "cloud") {
+    const updated = await cloudClaimDailyBonus();
+    if (!updated) throw new Error("Cloud session expired. Refresh and try again.");
+    return updated;
+  }
+
+  return claimLocalDailyBonus(profile.id);
+}
+
+export async function claimRelief(profile: PlayerProfile): Promise<PlayerProfile> {
+  if (profile.source === "cloud") {
+    const updated = await cloudClaimRelief();
+    if (!updated) throw new Error("Cloud session expired. Refresh and try again.");
+    return updated;
+  }
+
+  return claimLocalRelief(profile.id);
+}
+
+export async function createPvpDuel(
+  profile: PlayerProfile,
+  stake: number,
+  challenge: string,
+): Promise<Duel> {
+  const text = challenge.trim() || getRandomChallenge().text;
+
+  if (profile.source === "cloud") {
+    const duel = await cloudCreatePvpDuel(text, stake);
+    if (!duel) throw new Error("Could not reach the duel server. Refresh and try again.");
+    rememberSource(duel.code, "cloud");
+    return duel;
+  }
+
+  const duel = createLocalPvpDuel(profile, stake, text);
+  rememberSource(duel.code, "local");
+  return duel;
+}
+
+export async function createBossDuel(
+  profile: PlayerProfile,
+  stake: number,
+  challenge: string,
+  boss: { name: string; prompt: string },
+): Promise<Duel> {
+  const text = challenge.trim() || getRandomChallenge().text;
+
+  if (profile.source === "cloud") {
+    const duel = await cloudCreateBossDuel(text, stake, boss.name, boss.prompt);
+    if (!duel) throw new Error("Could not reach the duel server. Refresh and try again.");
+    rememberSource(duel.code, "cloud");
+    return duel;
+  }
+
+  const duel = createLocalBossDuel(profile, stake, text, boss);
+  rememberSource(duel.code, "local");
+  return duel;
+}
+
+export async function joinDuel(profile: PlayerProfile, rawCode: string): Promise<Duel> {
+  const code = normalizeCode(rawCode);
+  if (!code) throw new Error("Enter a valid room code like DUEL-4821.");
+
+  if (profile.source === "cloud") {
+    const duel = await cloudJoinDuel(code);
+    if (!duel) throw new Error("Could not reach the duel server. Refresh and try again.");
+    rememberSource(duel.code, "cloud");
+    return duel;
+  }
+
+  const duel = joinLocalDuel(code, profile);
+  rememberSource(duel.code, "local");
+  return duel;
+}
+
+export async function getDuel(rawCode: string): Promise<Duel | null> {
+  const code = normalizeCode(rawCode);
+  if (!code) return null;
+
+  const hint = readSourceHint(code);
+
+  if (hint === "local") {
+    return localDuel(code);
+  }
+
+  if (cloudConfigured()) {
+    try {
+      const duel = await cloudGetDuel(code);
+      if (duel) {
+        if (!hint) rememberSource(code, "cloud");
+        return duel;
+      }
+    } catch (cause) {
+      console.warn("Could not load the cloud duel.", cause);
+    }
+  }
+
+  const local = localDuel(code);
+  if (local && !hint) rememberSource(code, "local");
+  return local;
+}
+
+export async function submitPrompt(
+  duel: Duel,
+  profile: PlayerProfile,
+  prompt: string,
+): Promise<Duel> {
+  if (duel.source === "cloud") {
+    const updated = await cloudSubmitPrompt(duel.code, prompt);
+    if (!updated) throw new Error("Cloud session expired. Refresh and try again.");
+    return updated;
+  }
+
+  return submitLocalPrompt(duel.code, profile.id, prompt);
+}
+
+export async function claimJudging(duel: Duel): Promise<boolean> {
+  if (duel.source === "cloud") {
+    return Boolean(await cloudClaimJudging(duel.code));
+  }
+
+  return claimLocalJudging(duel.code);
+}
+
+export async function finishDuel(
+  duel: Duel,
+  result: {
+    p1Score: number;
+    p2Score: number;
+    winnerSide: WinnerSide;
+    roast: string;
+    reason: string;
+    judgeModel: string;
+  },
+): Promise<Duel> {
+  if (duel.source === "cloud") {
+    const updated = await cloudFinishDuel(duel.code, result);
+    if (!updated) throw new Error("Cloud session expired. Refresh and try again.");
+    return updated;
+  }
+
+  return finishLocalDuel(duel.code, result);
+}
+
+export async function cancelDuel(duel: Duel): Promise<Duel> {
+  if (duel.source === "cloud") {
+    const updated = await cloudCancelDuel(duel.code);
+    if (!updated) throw new Error("Cloud session expired. Refresh and try again.");
+    return updated;
+  }
+
+  return cancelLocalDuel(duel.code, duel.player1.id ?? "");
+}
+
+export async function getLeaderboard(): Promise<LeaderboardPlayer[]> {
+  if (cloudConfigured()) {
+    try {
+      const board = await cloudLeaderboard();
+      if (board) return board;
+    } catch (cause) {
+      console.warn("Could not load the cloud leaderboard.", cause);
+    }
+  }
+
+  return localLeaderboard();
+}
+
+export async function getRecentDuels(): Promise<RecentDuel[]> {
+  if (cloudConfigured()) {
+    try {
+      const recent = await cloudRecentDuels();
+      if (recent) return recent;
+    } catch (cause) {
+      console.warn("Could not load recent cloud duels.", cause);
+    }
+  }
+
+  return localRecentDuels();
+}
+
+/**
+ * Watches a duel through Supabase Realtime when available, with a polling
+ * fallback so a dropped socket never freezes the game. Local duels use the
+ * same-tab event plus cross-tab storage events.
+ */
+export function watchDuel(
+  rawCode: string,
+  onUpdate: (duel: Duel | null) => void,
+): () => void {
+  const code = normalizeCode(rawCode);
+  if (!code) {
+    onUpdate(null);
+    return () => {};
+  }
+
+  let active = true;
+  let channel: RealtimeChannel | null = null;
+
+  const refresh = async () => {
+    try {
+      const duel = await getDuel(code);
+      if (active) onUpdate(duel);
+    } catch (cause) {
+      console.warn("Duel refresh failed.", cause);
+      if (active) onUpdate(null);
+    }
+  };
+
+  void refresh();
+
+  const interval = window.setInterval(() => {
+    void refresh();
+  }, 2500);
+
+  const onLocalUpdate = () => {
+    void refresh();
+  };
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key.startsWith("prompt-duel:")) {
+      void refresh();
+    }
+  };
+
+  window.addEventListener(DUEL_EVENT, onLocalUpdate);
+  window.addEventListener("storage", onStorage);
+
+  if (cloudConfigured()) {
+    void (async () => {
+      const supabase = await ensureCloudSession();
+      if (!active || !supabase) return;
+
+      channel = supabase
+        .channel(`duel:${code}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "duels",
+            filter: `room_code=eq.${code}`,
+          },
+          () => {
+            void refresh();
+          },
+        )
+        .subscribe();
+    })();
+  }
+
+  return () => {
+    active = false;
+    window.clearInterval(interval);
+    window.removeEventListener(DUEL_EVENT, onLocalUpdate);
+    window.removeEventListener("storage", onStorage);
+    if (channel) {
+      void channel.unsubscribe();
+    }
+  };
 }

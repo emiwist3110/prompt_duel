@@ -173,3 +173,59 @@ export function ChevronDownIcon({ className }: IconProps) {
     </Icon>
   );
 }
+
+export function CoinIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9 8v8M15 8v8M8 11h8M8 13h8" />
+    </Icon>
+  );
+}
+
+export function ShareIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4" />
+    </Icon>
+  );
+}
+
+export function HomeIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="m3 11 9-8 9 8" />
+      <path d="M5 10v10h5v-6h4v6h5V10" />
+    </Icon>
+  );
+}
+
+export function ShieldIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="M12 3 4.5 6v5.5c0 4.5 3 7.8 7.5 9.5 4.5-1.7 7.5-5 7.5-9.5V6L12 3Z" />
+      <path d="m9 12 2 2 4-4" />
+    </Icon>
+  );
+}
+
+export function FlameIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="M12 3c1.5 3.2-.5 4.6-1.7 6.1C9 10.8 8.2 12.1 8.2 14a3.8 3.8 0 0 0 7.6 0c0-1.6-.7-2.8-1.6-4.1" />
+      <path d="M12 21a7 7 0 0 0 7-7c0-4.3-3.2-7.2-7-11-3.8 3.8-7 6.7-7 11a7 7 0 0 0 7 7Z" />
+    </Icon>
+  );
+}
+
+export function PlusIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="M12 5v14M5 12h14" />
+    </Icon>
+  );
+}
+

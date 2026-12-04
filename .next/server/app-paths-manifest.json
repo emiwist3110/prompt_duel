@@ -1,0 +1,9 @@
+{
+  "/page": "app/page.js",
+  "/duel/[code]/page": "app/duel/[code]/page.js",
+  "/results/[code]/page": "app/results/[code]/page.js",
+  "/leaderboard/page": "app/leaderboard/page.js",
+  "/favicon.ico/route": "app/favicon.ico/route.js",
+  "/plans/page": "app/plans/page.js",
+  "/boss/page": "app/boss/page.js"
+}

@@ -2,454 +2,321 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import AppHeader from "@/components/AppHeader";
+import CoinBalance from "@/components/CoinBalance";
+import PlanBadge from "@/components/PlanBadge";
 import ScreenState, { LoadingScreen } from "@/components/ScreenState";
-import TeamAvatar from "@/components/TeamAvatar";
+import ThinkingDots from "@/components/ThinkingDots";
 import {
   CheckIcon,
-  ChevronDownIcon,
-  ClockIcon,
+  CoinIcon,
   CopyIcon,
   CrownIcon,
   DiceIcon,
-  LockIcon,
-  RobotIcon,
+  ShareIcon,
   UsersIcon,
 } from "@/components/icons";
-import {
-  button,
-  smallButton,
-  TEAM_BADGE,
-  TEAM_BORDER,
-  TEAM_SOFT_BG,
-  TEAM_TEXT,
-} from "@/components/styles";
-import { AI_MODELS, getModel } from "@/lib/ai-models";
-import {
-  addDemoOpponent,
-  findMySide,
-  getUsername,
-  joinRoom,
-  rerollCategory,
-  removeDemoOpponent,
-  setTeamModel,
-  startDuel,
-  TEAM_NAMES,
-  type GameTeam,
-} from "@/lib/game";
-import { useRoom } from "@/lib/use-room";
-import type { TeamSide } from "@/lib/types";
+import { button, smallButton } from "@/components/styles";
 import {
   CATEGORY_ICONS,
   CATEGORY_LABELS,
-  CATEGORY_TAGLINES,
+  getChallengeCategory,
 } from "@/lib/challenges";
-
-function sameName(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
-}
-
-function TeamLobbyCard({
-  team,
-  side,
-  isMe,
-  isHostTeam,
-  onModel,
-  onRemove,
-  canRemove,
-}: {
-  team: GameTeam;
-  side: TeamSide;
-  isMe: boolean;
-  isHostTeam: boolean;
-  onModel: (modelId: string) => void;
-  onRemove: () => void;
-  canRemove: boolean;
-}) {
-  return (
-    <div
-      className={`rounded-2xl border p-4 ${TEAM_BORDER[side]} ${TEAM_SOFT_BG[side]}`}
-    >
-      <div className="flex items-center gap-3">
-        <TeamAvatar name={team.playerName} side={side} />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h3 className="truncate font-extrabold">{team.playerName}</h3>
-            {isMe && (
-              <span
-                className={`rounded-full border px-2 py-0.5 text-[10px] font-black uppercase tracking-wider ${TEAM_BADGE[side]}`}
-              >
-                You
-              </span>
-            )}
-            {team.isBot && (
-              <span className="chip !px-2 !py-0.5">
-                <RobotIcon className="h-3 w-3" /> AI rival
-              </span>
-            )}
-            {isHostTeam && (
-              <span className="chip !px-2 !py-0.5">
-                <CrownIcon className="h-3 w-3" /> Host
-              </span>
-            )}
-          </div>
-          <p
-            className={`text-[11px] font-bold uppercase tracking-widest opacity-80 ${TEAM_TEXT[side]}`}
-          >
-            {TEAM_NAMES[side]}
-          </p>
-        </div>
-      </div>
-
-      <div className="mt-3 flex items-center gap-3 rounded-xl bg-black/20 px-3 py-2">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-white/35">
-          AI model
-        </span>
-        {isMe ? (
-          <div className="relative ml-auto">
-            <select
-              aria-label="Your AI model"
-              value={team.aiModel}
-              onChange={(event) => onModel(event.target.value)}
-              className="appearance-none bg-transparent pr-6 text-right text-xs font-bold text-white outline-none"
-            >
-              {AI_MODELS.map((model) => (
-                <option
-                  key={model.id}
-                  value={model.id}
-                  className="bg-card text-white"
-                >
-                  {model.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDownIcon className="pointer-events-none absolute right-0 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/35" />
-          </div>
-        ) : (
-          <span className="ml-auto text-xs font-bold text-white/70">
-            {getModel(team.aiModel).name}
-          </span>
-        )}
-      </div>
-
-      {team.isBot && canRemove && (
-        <button
-          type="button"
-          onClick={onRemove}
-          className="mt-2 text-[11px] font-semibold text-white/30 transition hover:text-red-300"
-        >
-          Remove demo rival
-        </button>
-      )}
-    </div>
-  );
-}
+import { formatCoins, payoutForStake } from "@/lib/economy";
+import {
+  cancelDuel,
+  loadProfile,
+  normalizeCode,
+  sideOf,
+  watchDuel,
+} from "@/lib/game";
+import type { Duel, PlayerProfile } from "@/lib/types";
 
 export default function LobbyPage({
   params,
 }: {
   params: { code: string };
 }) {
-  const { code } = params;
   const router = useRouter();
-  const { room, loading } = useRoom(code);
-  const [username, setUsername] = useState("");
-  const [usernameReady, setUsernameReady] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const code = normalizeCode(params.code) ?? params.code.toUpperCase();
+  const [profile, setProfile] = useState<PlayerProfile | null | undefined>(undefined);
+  const [duel, setDuel] = useState<Duel | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const redirecting = useRef(false);
 
   useEffect(() => {
-    setUsername(getUsername());
-    setUsernameReady(true);
-  }, []);
+    let active = true;
+
+    void loadProfile().then((loaded) => {
+      if (active) setProfile(loaded);
+    });
+
+    const stop = watchDuel(code, (next) => {
+      if (!active) return;
+      setDuel(next);
+    });
+
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [code]);
 
   useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1800);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
+    if (!duel || redirecting.current) return;
 
-  useEffect(() => {
-    if (!room) return;
-    if (room.status === "dueling") router.replace(`/duel/${code}`);
-    if (room.status === "voting" || room.status === "finished") {
-      router.replace(`/results/${code}`);
+    if (duel.status === "active" || duel.status === "judging") {
+      redirecting.current = true;
+      const timer = window.setTimeout(() => {
+        router.push(`/duel/${duel.code}`);
+      }, 900);
+      return () => window.clearTimeout(timer);
     }
-  }, [room, code, router]);
+
+    if (duel.status === "finished") {
+      redirecting.current = true;
+      router.push(`/results/${duel.code}`);
+    }
+  }, [duel, router]);
 
   async function copyCode() {
     try {
-      await navigator.clipboard.writeText(code);
+      await navigator.clipboard.writeText(duel?.code ?? code);
       setCopied(true);
       setError("");
+      window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      setError("Couldn’t copy the code. Long-press it instead.");
+      setError(`Copy failed. Your room code is ${duel?.code ?? code}.`);
     }
   }
 
-  function runAction(action: () => void, fallback: string) {
+  async function shareCode() {
+    const roomCode = duel?.code ?? code;
+    const text = `I don set a Prompt Duel room. Join with code ${roomCode}. 60 seconds. One winner. Plenty roast.`;
+
+    if (typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: "Prompt Duel", text });
+        return;
+      } catch (cause) {
+        if (cause instanceof DOMException && cause.name === "AbortError") return;
+      }
+    }
+
     try {
-      setError("");
-      action();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : fallback);
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError(`Share failed. Your room code is ${roomCode}.`);
     }
   }
 
-  if (loading || !usernameReady) {
+  async function cancelRoom() {
+    if (!duel) return;
+
+    setBusy(true);
+    setError("");
+    try {
+      await cancelDuel(duel);
+      router.push("/");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not cancel the room.");
+      setBusy(false);
+    }
+  }
+
+  if (profile === undefined || duel === undefined) {
     return <LoadingScreen label="Opening the lobby" />;
   }
 
-  if (!room) {
+  if (!profile) {
     return (
       <ScreenState
-        eyebrow="Room not found"
-        title="No such duel"
-        message={`We couldn’t find room ${code}. It may have been cleared from this device.`}
-        href="/"
-        action="Back to home"
-        secondaryHref="/leaderboard"
-        secondaryLabel="View leaderboard"
+        eyebrow="Duel Lobby"
+        title="Profile needed"
+        message="Set up your duel name on the home screen before you enter a room."
+        action="Set up my profile"
       />
     );
   }
 
-  if (room.status !== "lobby") {
+  if (!duel) {
     return (
-      <LoadingScreen
-        label={room.status === "dueling" ? "Taking you to the duel" : "Opening the results"}
+      <ScreenState
+        eyebrow="Duel Lobby"
+        title="Room not found"
+        message={`No room called ${code} exists on this device or in the cloud. Check the code and try again.`}
+        action="Back to home"
       />
     );
   }
 
-  const mySide = findMySide(room, username);
-  const isHost = sameName(room.hostName, username) || room.teams.A.isBot;
-  const canStart = isHost && !!room.teams.B;
+  if (duel.status === "cancelled") {
+    return (
+      <ScreenState
+        eyebrow="Duel Lobby"
+        title="Room cancelled"
+        message="The host closed this room before a rival joined. No coins were deducted."
+        action="Create a new duel"
+        href="/create"
+        secondaryHref="/"
+        secondaryLabel="Back to home"
+      />
+    );
+  }
+
+  const isHost = duel.player1.id === profile.id;
+  const mySide = sideOf(duel, profile);
+  const challengeCategory = getChallengeCategory(duel.challenge);
+
+  if (!isHost && mySide === null && duel.status === "waiting") {
+    return (
+      <ScreenState
+        eyebrow="Duel Lobby"
+        title="This room is taken"
+        message="You are not the host of this waiting room. Ask the host for a fresh code or create your own duel."
+        action="Create my own duel"
+        href="/create"
+        secondaryHref="/"
+        secondaryLabel="Back to home"
+      />
+    );
+  }
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-5 px-5 pb-10 pt-6">
-      <AppHeader
-        eyebrow="Pre-duel"
-        title="Lobby"
-        backHref="/"
-        right={
-          <span className="chip">
-            <UsersIcon className="h-3.5 w-3.5" /> 1v1
-          </span>
-        }
-      />
-
-      <section className="card relative overflow-hidden p-5">
-        <div className="pointer-events-none absolute -right-10 -top-12 h-36 w-36 rounded-full bg-team1/10 blur-2xl" />
-        <div className="relative flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <p className="text-[11px] font-bold uppercase tracking-[0.25em] text-white/35">
-              Room code
-            </p>
-            <p className="mt-1 font-mono text-4xl font-bold tracking-[0.2em] text-white">
-              {code}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={copyCode}
-            className={`${smallButton} shrink-0 px-4 py-2.5`}
-          >
-            {copied ? (
-              <CheckIcon className="h-4 w-4 text-team1" />
-            ) : (
-              <CopyIcon className="h-4 w-4" />
-            )}
-            {copied ? "Copied" : "Copy"}
-          </button>
-        </div>
-        <p className="relative mt-3 text-sm text-white/45">
-          Share this code with your rival. Up to two duelists per room.
-        </p>
-        {room.demoMode && (
-          <span className="chip relative mt-3">
-            <RobotIcon className="h-3.5 w-3.5" /> Demo room
-          </span>
-        )}
-      </section>
-
-      <section aria-label="Teams" className="flex flex-col gap-3">
-        <TeamLobbyCard
-          team={room.teams.A}
-          side="A"
-          isMe={mySide === "A"}
-          isHostTeam={!room.teams.A.isBot && sameName(room.teams.A.playerName, room.hostName)}
-          onModel={(modelId) =>
-            setTeamModel(code, "A", modelId)
-          }
-          onRemove={() => undefined}
-          canRemove={false}
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5">
+      <main className="flex flex-1 flex-col gap-6 py-8">
+        <AppHeader
+          title="Duel Lobby"
+          eyebrow={duel.mode === "boss" ? "Boss fight" : "Waiting room"}
+          right={<CoinBalance coins={profile.coins} />}
         />
 
-        <div className="flex items-center gap-3 px-1">
-          <span className="h-px flex-1 bg-white/10" />
-          <span className="text-[10px] font-black uppercase tracking-[0.35em] text-white/30">
-            vs
-          </span>
-          <span className="h-px flex-1 bg-white/10" />
-        </div>
+        <section className="relative overflow-hidden rounded-3xl border border-team1/25 bg-gradient-to-b from-team1/[0.12] to-card p-6 text-center">
+          <div className="pointer-events-none absolute -left-14 -top-16 h-40 w-40 rounded-full bg-team1/15 blur-3xl" />
+          <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-white/35">
+            Share this room code
+          </p>
+          <p className="mt-2 select-all font-mono text-4xl font-black tracking-[0.12em] text-team1">
+            {duel.code}
+          </p>
+          <div className="mt-4 flex items-center justify-center gap-2">
+            <button type="button" onClick={() => void copyCode()} className={smallButton}>
+              {copied ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
+              {copied ? "Copied" : "Copy code"}
+            </button>
+            <button type="button" onClick={() => void shareCode()} className={smallButton}>
+              <ShareIcon className="h-3.5 w-3.5" />
+              Share
+            </button>
+          </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-white/35">
+            Keep this tab open. The room opens automatically when your rival joins.
+          </p>
+        </section>
 
-        {room.teams.B ? (
-          <TeamLobbyCard
-            team={room.teams.B}
-            side="B"
-            isMe={mySide === "B"}
-            isHostTeam={
-              !room.teams.B.isBot &&
-              sameName(room.teams.B.playerName, room.hostName)
-            }
-            onModel={(modelId) => setTeamModel(code, "B", modelId)}
-            onRemove={() =>
-              runAction(() => {
-                if (!removeDemoOpponent(code)) {
-                  throw new Error("That rival can’t be removed right now.");
-                }
-              }, "Could not remove the rival.")
-            }
-            canRemove={isHost}
-          />
-        ) : (
-          <div className="rounded-2xl border border-dashed border-white/15 bg-white/[0.02] p-5 text-center">
-            <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-white/5 text-white/35">
+        <section className="rounded-3xl border border-white/10 bg-card p-5">
+          <div className="flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-team2/25 bg-team2/10 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-team2">
+              <DiceIcon className="h-3 w-3" />
+              {CATEGORY_LABELS[challengeCategory]}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-team1/25 bg-team1/10 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-team1">
+              <CoinIcon className="h-3 w-3" />
+              {formatCoins(duel.stake)} stake
+            </span>
+          </div>
+          <p className="mt-4 text-xl font-black leading-tight">
+            {CATEGORY_ICONS[challengeCategory]} {duel.challenge}
+          </p>
+          <div className="mt-4 flex items-center justify-between rounded-2xl bg-background/70 px-4 py-3 text-sm">
+            <span className="text-white/50">Winner collects</span>
+            <span className="font-black text-team1">
+              {formatCoins(payoutForStake(duel.stake))} coins
+            </span>
+          </div>
+        </section>
+
+        <section className="rounded-3xl border border-white/10 bg-card p-5">
+          <h2 className="text-[10px] font-bold uppercase tracking-[0.28em] text-white/35">
+            The table
+          </h2>
+          <div className="mt-4 flex items-center gap-3">
+            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-team1/15 text-lg font-black text-team1 ring-1 ring-team1/30">
+              {duel.player1.name.charAt(0).toUpperCase()}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <p className="truncate font-bold">{duel.player1.name}</p>
+                {isHost && <span className="chip">Host</span>}
+              </div>
+              <div className="mt-1 flex items-center gap-2">
+                <PlanBadge plan={duel.player1.plan} />
+                <span className="text-[11px] text-white/35">Prompt sealed</span>
+              </div>
+            </div>
+            <CrownIcon className="h-5 w-5 text-team1/50" />
+          </div>
+
+          <div className="my-4 flex items-center gap-2">
+            <span className="h-px flex-1 bg-white/5" />
+            <span className="text-[10px] font-black uppercase tracking-[0.3em] text-white/25">
+              vs
+            </span>
+            <span className="h-px flex-1 bg-white/5" />
+          </div>
+
+          <div className="flex items-center gap-3 rounded-2xl border border-dashed border-white/15 bg-white/[0.02] p-3">
+            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/5 text-white/30">
               <UsersIcon className="h-5 w-5" />
             </span>
-            <p className="mt-3 font-bold">Waiting for a rival</p>
-            <p className="mt-1 text-sm text-white/40">
-              Share the code above, or fill the open spot.
-            </p>
-            <div className="mt-3 flex flex-col items-center gap-2">
-              {isHost && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    runAction(() => {
-                      if (!addDemoOpponent(code)) {
-                        throw new Error("The rival spot is no longer open.");
-                      }
-                    }, "Could not add a demo rival.")
-                  }
-                  className={`${smallButton} border-team2/30 bg-team2/10 text-team2 hover:bg-team2/15 hover:text-team2`}
-                >
-                  <RobotIcon className="h-3.5 w-3.5" /> Summon demo rival
-                </button>
-              )}
-              {!isHost && mySide === null && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    runAction(() => {
-                      if (username.trim().length < 2) {
-                        throw new Error("Set a duel name on the home screen first.");
-                      }
-                      joinRoom({ code, username });
-                    }, "Could not join this room.")
-                  }
-                  className={`${smallButton} border-team2/30 bg-team2/10 text-team2 hover:bg-team2/15 hover:text-team2`}
-                >
-                  Join as Team Blue
-                </button>
-              )}
-              {!isHost && mySide === null && (
-                <Link
-                  href="/"
-                  className="text-[11px] font-semibold text-white/30 underline-offset-4 hover:text-white hover:underline"
-                >
-                  Set your duel name
-                </Link>
-              )}
+            <div className="min-w-0 flex-1">
+              <p className="font-bold text-white/45">Waiting for rival</p>
+              <ThinkingDots
+                label="Send the code make dem join"
+                className="text-[11px] text-white/30"
+              />
             </div>
           </div>
+        </section>
+
+        {error && (
+          <p
+            role="alert"
+            className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+          >
+            {error}
+          </p>
         )}
-      </section>
 
-      <section className="card p-5">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.25em] text-white/35">
-              Challenge category
-            </p>
-            <h2 className="mt-1 flex items-center gap-2 text-2xl font-black uppercase">
-              <span aria-hidden="true">{CATEGORY_ICONS[room.category]}</span>
-              {CATEGORY_LABELS[room.category]}
-            </h2>
-            <p className="mt-1 text-sm text-white/45">
-              {CATEGORY_TAGLINES[room.category]}
-            </p>
-          </div>
-          {isHost && (
-            <button
-              type="button"
-              onClick={() =>
-                runAction(() => {
-                  if (!rerollCategory(code)) {
-                    throw new Error("The category can’t be changed right now.");
-                  }
-                }, "Could not shuffle the category.")
-              }
-              className={smallButton}
-              title="Shuffle category"
-            >
-              <DiceIcon className="h-3.5 w-3.5" />
-              Shuffle
-            </button>
-          )}
+        <div className="rounded-2xl border border-team2/20 bg-team2/[0.06] px-4 py-3 text-xs leading-relaxed text-white/45">
+          <span className="font-bold text-team2">Stake rule:</span> your coins are
+          locked only when the rival joins. Winner takes{" "}
+          {formatCoins(payoutForStake(duel.stake))} coins after the 10% arena fee.
         </div>
-        <div className="mt-4 flex items-center gap-2 rounded-xl bg-background/60 px-3 py-2.5 text-xs text-white/40">
-          <LockIcon className="h-4 w-4 shrink-0" />
-          The challenge stays sealed until the duel starts.
-        </div>
-      </section>
 
-      {error && (
-        <p
-          role="alert"
-          className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
-        >
-          {error}
-        </p>
-      )}
-
-      {isHost ? (
-        <div className="mt-auto flex flex-col gap-2 pt-1">
+        {isHost && (
           <button
             type="button"
-            onClick={() =>
-              runAction(() => {
-                startDuel(code);
-              }, "Could not start the duel.")
-            }
-            disabled={!canStart}
-            className={`${button} bg-team1 text-black`}
+            onClick={() => void cancelRoom()}
+            disabled={busy}
+            className={`${button} border border-white/10 bg-white/[0.03] text-white/55 hover:bg-white/[0.06]`}
           >
-            Start Duel
+            {busy ? "Closing room..." : "Cancel Room"}
           </button>
-          <p className="text-center text-xs text-white/35">
-            {canStart
-              ? "The two-minute clock starts as soon as you launch."
-              : "A rival needs to join before the duel can start."}
-          </p>
-        </div>
-      ) : (
-        <div className="card mt-auto p-5 text-center">
-          <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-team2/10 text-team2">
-            <ClockIcon className="h-5 w-5" />
-          </span>
-          <p className="mt-3 font-bold">
-            {mySide ? "You’re in the arena." : "You’re watching this lobby."}
-          </p>
-          <p className="mt-1 text-sm text-white/45">
-            {mySide
-              ? "Waiting for the host to start the duel."
-              : "The room is full. The host controls the start."}
-          </p>
-        </div>
-      )}
-    </main>
+        )}
+
+        <Link
+          href="/"
+          className="text-center text-sm font-semibold text-white/45 underline-offset-4 transition hover:text-white hover:underline"
+        >
+          Back to home
+        </Link>
+      </main>
+    </div>
   );
 }

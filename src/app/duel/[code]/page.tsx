@@ -1,483 +1,570 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import AppHeader from "@/components/AppHeader";
+import CoinBalance from "@/components/CoinBalance";
+import JudgeThinking from "@/components/JudgeThinking";
+import PlanBadge from "@/components/PlanBadge";
 import ScreenState, { LoadingScreen } from "@/components/ScreenState";
-import TeamAvatar from "@/components/TeamAvatar";
 import ThinkingDots from "@/components/ThinkingDots";
 import {
   BoltIcon,
+  CheckIcon,
   ClockIcon,
+  CoinIcon,
   LockIcon,
+  RobotIcon,
   SendIcon,
-  SparklesIcon,
+  ShieldIcon,
+  UsersIcon,
 } from "@/components/icons";
-import {
-  button,
-  smallButton,
-  TEAM_BORDER,
-  TEAM_SOFT_BG,
-  TEAM_TEXT,
-} from "@/components/styles";
-import { getModel, rivalPrompt, starterPrompt } from "@/lib/ai-models";
-import {
-  beginVoting,
-  findMySide,
-  getUsername,
-  saveDuelAnswers,
-  saveTeamAnswer,
-  TEAM_NAMES,
-  type GameTeam,
-} from "@/lib/game";
-import { useRoom } from "@/lib/use-room";
-import type { DuelResponse, TeamSide } from "@/lib/types";
+import { button } from "@/components/styles";
 import {
   CATEGORY_ICONS,
   CATEGORY_LABELS,
+  getChallengeCategory,
 } from "@/lib/challenges";
+import {
+  formatCoins,
+  judgeModelForPlan,
+  SPEED_ROUND_SECONDS,
+} from "@/lib/economy";
+import { judgeLocally } from "@/lib/fallback-judge";
+import {
+  claimJudging,
+  finishDuel,
+  getDuel,
+  loadProfile,
+  normalizeCode,
+  opponentForSide,
+  playerForSide,
+  sideOf,
+  submitPrompt,
+  watchDuel,
+} from "@/lib/game";
+import type {
+  Duel,
+  JudgeMeta,
+  JudgeResult,
+  Plan,
+  PlayerProfile,
+} from "@/lib/types";
 
-const ROUND_SECONDS = 120;
-
-function formatTime(totalSeconds: number): string {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-async function callDuel(
-  prompt: string,
-  aiModel: string,
-  challenge: string,
-  persona: "player" | "rival",
-): Promise<string> {
-  const response = await fetch("/api/duel", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, aiModel, challenge, persona }),
-  });
+function isJudgeResult(value: unknown): value is JudgeResult {
+  if (!value || typeof value !== "object") return false;
+  const result = value as Record<string, unknown>;
 
-  const data = (await response.json().catch(() => null)) as
-    | (DuelResponse & { error?: string })
-    | null;
-
-  if (!response.ok || !data?.reply) {
-    throw new Error(data?.error ?? "The AI dropped the mic. Try again.");
-  }
-
-  return data.reply;
-}
-
-function AnswerCard({ team, side }: { team: GameTeam; side: TeamSide }) {
   return (
-    <article
-      className={`rounded-2xl border p-4 ${TEAM_BORDER[side]} ${TEAM_SOFT_BG[side]}`}
-    >
-      <header className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${side === "A" ? "bg-team1" : "bg-team2"}`}
-          />
-          <h3
-            className={`truncate text-[11px] font-black uppercase tracking-wider ${TEAM_TEXT[side]}`}
-          >
-            {TEAM_NAMES[side]}
-          </h3>
-          <span className="truncate text-[11px] text-white/35">
-            · {team.playerName}
-          </span>
-        </div>
-        <span className="shrink-0 text-[10px] font-mono text-white/30">
-          {getModel(team.aiModel).shortName}
-        </span>
-      </header>
-      <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-white/85">
-        {team.answer}
-      </p>
-      <details className="mt-3">
-        <summary className="cursor-pointer text-[11px] font-semibold text-white/35 transition hover:text-white/60">
-          View the prompt
-        </summary>
-        <p className="mt-2 rounded-lg bg-black/30 p-3 font-mono text-[11px] leading-relaxed text-white/55">
-          {team.prompt}
-        </p>
-      </details>
-    </article>
+    typeof result.p1_score === "number" &&
+    typeof result.p2_score === "number" &&
+    (result.winner === "p1" || result.winner === "p2") &&
+    typeof result.roast_for_loser === "string" &&
+    typeof result.reason === "string"
   );
 }
 
-export default function DuelPage({ params }: { params: { code: string } }) {
-  const { code } = params;
+function judgePlanFor(duel: Duel): Plan {
+  return duel.player1.plan === "pro" ||
+    duel.player1.plan === "god" ||
+    duel.player2.plan === "pro" ||
+    duel.player2.plan === "god"
+    ? "pro"
+    : "free";
+}
+
+export default function DuelPage({
+  params,
+}: {
+  params: { code: string };
+}) {
   const router = useRouter();
-  const { room, loading } = useRoom(code);
-  const [username, setUsername] = useState("");
-  const [usernameReady, setUsernameReady] = useState(false);
+  const code = normalizeCode(params.code) ?? params.code.toUpperCase();
+  const [profile, setProfile] = useState<PlayerProfile | null | undefined>(undefined);
+  const [duel, setDuel] = useState<Duel | null | undefined>(undefined);
   const [prompt, setPrompt] = useState("");
-  const [generating, setGenerating] = useState(false);
+  const [sealedPrompt, setSealedPrompt] = useState<string | null>(null);
+  const [now, setNow] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [judging, setJudging] = useState(false);
   const [error, setError] = useState("");
-  const [secondsLeft, setSecondsLeft] = useState(ROUND_SECONDS);
+  const [notice, setNotice] = useState("");
+
+  const submitLock = useRef(false);
+  const autoSubmitted = useRef(false);
+  const judgeRun = useRef(false);
+  const mounted = useRef(true);
 
   useEffect(() => {
-    setUsername(getUsername());
-    setUsernameReady(true);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
   }, []);
 
-  const mySide = room ? findMySide(room, username) ?? "A" : "A";
-  const hasAnswers = !!room?.teams.A.answer && !!room.teams.B?.answer;
-
   useEffect(() => {
-    if (!room) return;
-    if (room.status === "voting" || room.status === "finished") {
-      router.replace(`/results/${code}`);
-    }
-  }, [room, code, router]);
+    let active = true;
 
-  useEffect(() => {
-    if (!room || !usernameReady) return;
-    const side = findMySide(room, username) ?? "A";
-    setPrompt(room.teams[side]?.prompt ?? "");
-  }, [room, username, usernameReady]);
+    void loadProfile().then((loaded) => {
+      if (active) setProfile(loaded);
+    });
 
-  const duelStartedAt = room?.duelStartedAt;
+    const stop = watchDuel(code, (next) => {
+      if (!active) return;
+      setDuel(next);
+    });
 
-  useEffect(() => {
-    if (!duelStartedAt) return;
-
-    const tick = () => {
-      const elapsed = Math.floor(
-        (Date.now() - new Date(duelStartedAt).getTime()) / 1000,
-      );
-      setSecondsLeft(Math.max(0, ROUND_SECONDS - elapsed));
+    return () => {
+      active = false;
+      stop();
     };
+  }, [code]);
 
-    tick();
-    const timer = window.setInterval(tick, 1000);
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
-  }, [duelStartedAt]);
+  }, []);
 
-  async function runDuel() {
-    if (!room || generating) return;
+  useEffect(() => {
+    if (!duel) return;
 
-    const cleanPrompt = prompt.trim();
-    if (cleanPrompt.length < 5) {
-      setError("Give your AI a little more to work with.");
+    if (duel.status === "waiting") {
+      router.replace(`/lobby/${duel.code}`);
+    } else if (duel.status === "finished") {
+      router.replace(`/results/${duel.code}`);
+    } else if (duel.status === "cancelled") {
+      router.replace("/");
+    }
+  }, [duel, router]);
+
+  const mySide = duel && profile ? sideOf(duel, profile) : null;
+  const me = duel && mySide ? playerForSide(duel, mySide) : null;
+  const rival = duel && mySide ? opponentForSide(duel, mySide) : null;
+  const hasSubmitted = Boolean(me?.prompt) || sealedPrompt !== null;
+  const shownPrompt = me?.prompt ?? sealedPrompt ?? "";
+  const deadline = duel?.startedAt
+    ? new Date(duel.startedAt).getTime() + SPEED_ROUND_SECONDS * 1000
+    : null;
+  const secondsLeft =
+    deadline && now > 0
+      ? Math.max(0, Math.ceil((deadline - now) / 1000))
+      : SPEED_ROUND_SECONDS;
+  const urgent = secondsLeft <= 10 && duel?.status === "active";
+  const challengeCategory = getChallengeCategory(duel?.challenge);
+  const bothPrompts = Boolean(duel?.player1.prompt && duel?.player2.prompt);
+  const showJudge = judging || duel?.status === "judging";
+
+  async function handleSubmit(auto = false) {
+    if (!duel || !profile || !mySide || submitLock.current) return;
+    if (me?.prompt || sealedPrompt !== null) return;
+
+    const text =
+      prompt.trim() ||
+      (auto ? "No prompt submitted — I freeze under pressure." : "");
+    if (!text) {
+      setError("Write a prompt first. Even one sharp line beats an empty box.");
       return;
     }
 
-    const rivalSide: TeamSide = mySide === "A" ? "B" : "A";
-    const rivalTeam = room.teams[rivalSide];
-    const myTeam = room.teams[mySide];
-
-    if (!rivalTeam || !myTeam) {
-      setError("The rival team is missing.");
-      return;
-    }
-
-    setGenerating(true);
+    submitLock.current = true;
+    setBusy(true);
     setError("");
 
     try {
-      const challenge = room.challengeText ?? "";
-
-      if (!rivalTeam.isBot) {
-        // Human vs human: each player only generates their own answer. The
-        // other team's answer arrives from their tab through room sync.
-        const myReply = await callDuel(
-          cleanPrompt,
-          myTeam.aiModel,
-          challenge,
-          mySide === "A" ? "player" : "rival",
-        );
-        saveTeamAnswer(code, mySide, {
-          prompt: cleanPrompt,
-          answer: myReply,
-        });
-        return;
+      await submitPrompt(duel, profile, text);
+      if (mounted.current) {
+        setSealedPrompt(text);
+        if (auto) setNotice("Time up. We submitted wetin you type.");
       }
-
-      const rivalInstruction = rivalPrompt(room.category);
-
-      const [myReply, rivalReply] = await Promise.all([
-        callDuel(cleanPrompt, myTeam.aiModel, challenge, "player"),
-        callDuel(rivalInstruction, rivalTeam.aiModel, challenge, "rival"),
-      ]);
-
-      saveDuelAnswers(
-        code,
-        mySide,
-        { prompt: cleanPrompt, answer: myReply },
-        { prompt: rivalInstruction, answer: rivalReply },
-      );
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "The AIs are offline. Try again in a second.",
-      );
+      if (mounted.current) {
+        setError(cause instanceof Error ? cause.message : "Could not submit your prompt.");
+        submitLock.current = false;
+      }
     } finally {
-      setGenerating(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
-  function goToVote() {
-    if (!hasAnswers) {
-      setError("Both answers need to land before the crowd can vote.");
-      return;
-    }
+  useEffect(() => {
+    if (!duel || !profile || !mySide) return;
+    if (duel.status !== "active" || hasSubmitted || busy) return;
+    if (autoSubmitted.current || now === 0 || !deadline) return;
+    if (now < deadline) return;
 
-    beginVoting(code);
-    router.push(`/results/${code}`);
+    autoSubmitted.current = true;
+    void handleSubmit(true);
+    // handleSubmit reads the latest prompt through this render's closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [now, deadline, duel, profile, mySide, hasSubmitted, busy]);
+
+  useEffect(() => {
+    if (!duel || !profile || !mySide) return;
+    if (duel.status !== "active" || !bothPrompts) return;
+    if (judgeRun.current) return;
+
+    judgeRun.current = true;
+    const currentDuel = duel;
+    const plan = judgePlanFor(currentDuel);
+
+    void (async () => {
+      try {
+        const claimed = await claimJudging(currentDuel);
+        if (!claimed) {
+          window.setTimeout(() => {
+            judgeRun.current = false;
+          }, 1600);
+          return;
+        }
+
+        if (mounted.current) setJudging(true);
+
+        const startedAt = Date.now();
+        let result: JudgeResult;
+        let meta: JudgeMeta = {
+          engine: "fallback",
+          model: judgeModelForPlan(plan),
+        };
+
+        try {
+          const response = await fetch("/api/judge", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              challenge: currentDuel.challenge,
+              p1Prompt: currentDuel.player1.prompt,
+              p2Prompt: currentDuel.player2.prompt,
+              p1Name: currentDuel.player1.name,
+              p2Name: currentDuel.player2.name,
+              plan,
+            }),
+          });
+
+          if (!response.ok) {
+            throw new Error("Judge API did not answer.");
+          }
+
+          const payload: unknown = await response.json();
+          if (!isJudgeResult(payload)) {
+            throw new Error("Judge API returned an unexpected shape.");
+          }
+
+          result = payload;
+          meta = {
+            engine:
+              response.headers.get("x-judge-engine") === "gemini"
+                ? "gemini"
+                : "fallback",
+            model:
+              response.headers.get("x-judge-model") ??
+              judgeModelForPlan(plan),
+          };
+        } catch (cause) {
+          console.warn("Falling back to the local judge.", cause);
+          result = judgeLocally({
+            challenge: currentDuel.challenge,
+            p1Prompt: currentDuel.player1.prompt ?? "",
+            p2Prompt: currentDuel.player2.prompt ?? "",
+            p1Name: currentDuel.player1.name,
+            p2Name: currentDuel.player2.name,
+          });
+          meta = { engine: "fallback", model: "local-judge" };
+        }
+
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 2000) await wait(2000 - elapsed);
+
+        await finishDuel(currentDuel, {
+          p1Score: result.p1_score,
+          p2Score: result.p2_score,
+          winnerSide: result.winner,
+          roast: result.roast_for_loser,
+          reason: result.reason,
+          judgeModel: meta.model,
+        });
+
+        if (mounted.current) {
+          router.replace(`/results/${currentDuel.code}`);
+        }
+      } catch (cause) {
+        const latest = await getDuel(currentDuel.code).catch(() => null);
+        if (latest?.status === "finished") {
+          if (mounted.current) router.replace(`/results/${currentDuel.code}`);
+          return;
+        }
+
+        if (mounted.current) {
+          setJudging(false);
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : "The judge could not finish. Try again.",
+          );
+        }
+        judgeRun.current = false;
+      }
+    })();
+  }, [duel, profile, mySide, bothPrompts, router]);
+
+  if (profile === undefined || duel === undefined) {
+    return <LoadingScreen label="Sealing the arena" />;
   }
 
-  if (loading || !usernameReady) {
-    return <LoadingScreen label="Setting the stage" />;
-  }
-
-  if (!room) {
+  if (!profile) {
     return (
       <ScreenState
-        eyebrow="Room not found"
-        title="No such duel"
-        message={`We couldn’t find room ${code}. Head back home and start a new one.`}
-        href="/"
+        eyebrow="Speed Round"
+        title="Profile needed"
+        message="Set up your duel name on the home screen before you enter the arena."
+        action="Set up my profile"
+      />
+    );
+  }
+
+  if (!duel) {
+    return (
+      <ScreenState
+        eyebrow="Speed Round"
+        title="Room not found"
+        message={`No room called ${code} exists. Check the code with the host.`}
         action="Back to home"
-        secondaryHref="/leaderboard"
-        secondaryLabel="View leaderboard"
       />
     );
   }
 
-  if (room.status === "voting" || room.status === "finished") {
-    return <LoadingScreen label="Opening the results" />;
+  if (duel.status === "waiting") {
+    return <LoadingScreen label="Opening the lobby" />;
   }
 
-  if (room.status === "lobby") {
+  if (!mySide) {
     return (
       <ScreenState
-        eyebrow="Not started"
-        title="The duel hasn’t begun"
-        message="The host is still warming up the room. Head back to the lobby and get ready."
-        href={`/lobby/${code}`}
-        action="Back to lobby"
+        eyebrow="Speed Round"
+        title="Not your duel"
+        message="You are not one of the two players in this room. Create your own duel to enter the arena."
+        action="Create a duel"
+        href="/create"
+        secondaryHref="/"
+        secondaryLabel="Back to home"
       />
     );
   }
 
-  if (!room.teams.B || !room.challengeText) {
-    return (
-      <ScreenState
-        eyebrow="Duel unavailable"
-        title="The stage isn’t ready"
-        message="This duel is missing a rival or a challenge. Start a new one from the home screen."
-        href="/"
-        action="Back to home"
-      />
-    );
+  if (showJudge) {
+    return <JudgeThinking />;
   }
 
-  const myTeam = room.teams[mySide]!;
-  const rivalSide: TeamSide = mySide === "A" ? "B" : "A";
-  const rivalTeam = room.teams[rivalSide]!;
-  const teamB = room.teams.B!;
-  const myModel = getModel(myTeam.aiModel);
-  const rivalModel = getModel(rivalTeam.aiModel);
-  const rivalIsBot = rivalTeam.isBot;
-  const myAnswerLanded = !!myTeam.answer;
-  const waitingOnRival = !hasAnswers && myAnswerLanded && !rivalIsBot;
-  const canRun = prompt.trim().length >= 5 && !generating;
+  const rivalSubmitted = Boolean(rival?.prompt);
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-5 px-5 pb-10 pt-6">
-      <AppHeader
-        eyebrow={`Room ${code}`}
-        title="Duel Room"
-        backHref="/"
-        right={
-          <span
-            className={`chip font-mono ${
-              secondsLeft <= 20
-                ? "border-red-400/30 bg-red-400/10 text-red-300"
-                : ""
-            }`}
-          >
-            <ClockIcon className="h-3.5 w-3.5" />
-            {formatTime(secondsLeft)}
-          </span>
-        }
-      />
-
-      <section className="animate-rise rounded-3xl border border-white/10 bg-gradient-to-br from-white/[0.06] to-transparent p-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="chip">
-            <span aria-hidden="true">{CATEGORY_ICONS[room.category]}</span>
-            {CATEGORY_LABELS[room.category]}
-          </span>
-          <span className="chip">Round 1</span>
-        </div>
-        <h2 className="mt-3 text-xl font-black leading-snug">
-          {room.challengeText}
-        </h2>
-        <p className="mt-2 text-xs text-white/35">
-          Craft the prompt. The AI does the fighting.
-        </p>
-      </section>
-
-      <section className="card p-4">
-        <div className="flex items-center gap-3">
-          <TeamAvatar name={myTeam.playerName} side={mySide} size="sm" />
-          <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-white/35">
-              Your fighter
-            </p>
-            <p className="truncate font-extrabold">{TEAM_NAMES[mySide]}</p>
-          </div>
-          <span className={`chip ${TEAM_TEXT[mySide]}`}>{myModel.name}</span>
-        </div>
-
-        <label
-          htmlFor="prompt"
-          className="mt-4 block text-[11px] font-bold uppercase tracking-widest text-white/40"
-        >
-          Your prompt
-        </label>
-        <textarea
-          id="prompt"
-          rows={5}
-          maxLength={360}
-          value={prompt}
-          disabled={generating}
-          onChange={(event) => setPrompt(event.target.value)}
-          placeholder="Brief your AI like a champion. Be specific, give it a voice, and tell it exactly how to win."
-          className="field mt-2 min-h-[130px] resize-none text-sm leading-relaxed disabled:opacity-60"
+    <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5">
+      <main className="flex flex-1 flex-col gap-5 py-8">
+        <AppHeader
+          title="Speed Round"
+          eyebrow={duel.mode === "boss" ? "Boss fight" : "60 seconds"}
+          backHref="/"
+          right={<CoinBalance coins={profile.coins} />}
         />
-        <div className="mt-2 flex items-center justify-between gap-3 text-[11px]">
-          <button
-            type="button"
-            onClick={() => setPrompt(starterPrompt(room.category))}
-            disabled={generating}
-            className="inline-flex items-center gap-1.5 font-semibold text-team1/90 transition hover:text-team1 disabled:opacity-40"
-          >
-            <SparklesIcon className="h-3.5 w-3.5" />
-            Need a spark? Use a starter
-          </button>
-          <span className="font-mono text-white/30">{prompt.length}/360</span>
-        </div>
-        <p className="mt-2 text-[11px] leading-relaxed text-white/30">
-          {myModel.name} · {myModel.tagline}
-        </p>
-      </section>
 
-      <section className="rounded-2xl border border-dashed border-white/10 bg-white/[0.02] p-4">
-        <div className="flex items-center gap-2.5">
-          <TeamAvatar name={rivalTeam.playerName} side={rivalSide} size="sm" />
-          <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-white/35">
-              The rival
-            </p>
-            <p className="truncate font-extrabold">{rivalTeam.playerName}</p>
-          </div>
-          <span className="chip">{rivalModel.name}</span>
-        </div>
-        <div className="mt-3 flex items-center gap-2 text-[11px] text-white/35">
-          <LockIcon className="h-4 w-4 shrink-0" />
-          {hasAnswers
-            ? "Their prompt is revealed with the answers below."
-            : rivalIsBot
-              ? "Prompt classified. No peeking until the answers land."
-              : `${rivalTeam.playerName} is writing their own prompt. Answers reveal when both land.`}
-        </div>
-      </section>
-
-      {waitingOnRival && (
-        <section
-          aria-live="polite"
-          className="rounded-2xl border border-team2/20 bg-team2/5 p-4 text-sm text-white/50"
-        >
-          Your answer is locked in. Waiting for {rivalTeam.playerName} to send
-          theirs…
-        </section>
-      )}
-
-      {hasAnswers && (
-        <section aria-label="Answers" className="flex flex-col gap-3">
-          <div className="flex items-center gap-3">
-            <span className="h-px flex-1 bg-white/10" />
-            <span className="text-[10px] font-black uppercase tracking-[0.3em] text-white/30">
-              The answers
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-card px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span
+              className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+                urgent ? "bg-red-500/15 text-red-300" : "bg-team1/10 text-team1"
+              }`}
+            >
+              <ClockIcon className="h-5 w-5" />
             </span>
-            <span className="h-px flex-1 bg-white/10" />
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-white/35">
+                Time left
+              </p>
+              <p
+                className={`font-mono text-xl font-black ${
+                  urgent ? "text-red-300" : "text-white"
+                }`}
+              >
+                {duel.status === "active" ? `${secondsLeft}s` : "Locked"}
+              </p>
+            </div>
           </div>
-          <AnswerCard team={room.teams.A} side="A" />
-          <AnswerCard team={teamB} side="B" />
+          <div className="text-right">
+            <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-white/35">
+              Pot
+            </p>
+            <p className="flex items-center justify-end gap-1 text-sm font-black text-team1">
+              <CoinIcon className="h-3.5 w-3.5" />
+              {formatCoins(duel.stake * 2)}
+            </p>
+          </div>
+        </div>
+
+        <section className="rounded-3xl border border-team2/20 bg-gradient-to-b from-team2/[0.09] to-card p-5">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-team2/25 bg-team2/10 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-team2">
+            {CATEGORY_ICONS[challengeCategory]} {CATEGORY_LABELS[challengeCategory]}
+          </span>
+          <p className="mt-3 text-xl font-black leading-tight">{duel.challenge}</p>
+          <p className="mt-2 text-[11px] leading-relaxed text-white/40">
+            Write a prompt that makes the AI deliver something creative, clear and
+            effective. Do not answer the challenge yourself.
+          </p>
         </section>
-      )}
 
-      {error && (
-        <p
-          role="alert"
-          className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
-        >
-          {error}
-        </p>
-      )}
+        <section className="grid grid-cols-2 gap-3">
+          <div className="rounded-2xl border border-team1/20 bg-team1/[0.05] p-3">
+            <p className="text-[9px] font-black uppercase tracking-[0.2em] text-team1/70">
+              You
+            </p>
+            <p className="mt-1 truncate text-sm font-bold">{me?.name ?? profile.username}</p>
+            <div className="mt-1">
+              <PlanBadge plan={me?.plan ?? profile.plan} />
+            </div>
+            <p className="mt-2 flex items-center gap-1 text-[10px] font-semibold text-white/40">
+              {hasSubmitted ? (
+                <>
+                  <CheckIcon className="h-3 w-3 text-team1" /> Prompt sealed
+                </>
+              ) : (
+                <>
+                  <BoltIcon className="h-3 w-3 text-team1" /> Writing...
+                </>
+              )}
+            </p>
+          </div>
 
-      <div className="mt-auto flex flex-col gap-3 pt-1">
-        {hasAnswers ? (
-          <>
+          <div className="rounded-2xl border border-team2/20 bg-team2/[0.05] p-3">
+            <p className="text-[9px] font-black uppercase tracking-[0.2em] text-team2/70">
+              Rival
+            </p>
+            <p className="mt-1 flex items-center gap-1 truncate text-sm font-bold">
+              {duel.mode === "boss" && <RobotIcon className="h-3.5 w-3.5 shrink-0 text-team2" />}
+              {rival?.name || "Waiting..."}
+            </p>
+            <div className="mt-1">
+              <PlanBadge plan={rival?.plan ?? "free"} />
+            </div>
+            <p className="mt-2 flex items-center gap-1 text-[10px] font-semibold text-white/40">
+              {rivalSubmitted ? (
+                <>
+                  <LockIcon className="h-3 w-3 text-team2" /> Prompt sealed
+                </>
+              ) : (
+                <>
+                  <UsersIcon className="h-3 w-3 text-team2" /> Still writing
+                </>
+              )}
+            </p>
+          </div>
+        </section>
+
+        {hasSubmitted ? (
+          <section className="rounded-3xl border border-team1/20 bg-team1/[0.05] p-5">
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-team1">
+                <LockIcon className="h-4 w-4" /> Your prompt is sealed
+              </span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-white/30">
+                {shownPrompt.length}/600
+              </span>
+            </div>
+            <p className="mt-3 whitespace-pre-wrap break-words rounded-2xl bg-background/60 p-4 text-sm leading-relaxed text-white/75">
+              {shownPrompt}
+            </p>
+            <div className="mt-4 flex items-center gap-2 rounded-xl bg-white/[0.03] px-3 py-2.5 text-xs text-white/45">
+              <ThinkingDots
+                label={
+                  rivalSubmitted
+                    ? "Both prompts don land. Judge dey read am..."
+                    : "Prompt locked. Waiting for your rival..."
+                }
+              />
+            </div>
+          </section>
+        ) : (
+          <section className="flex flex-col gap-3 rounded-3xl border border-white/10 bg-card p-5">
+            <div className="flex items-center justify-between gap-3">
+              <label htmlFor="prompt" className="text-sm font-black">
+                Your prompt
+              </label>
+              <span
+                className={`text-[10px] font-bold uppercase tracking-wider ${
+                  prompt.length > 560 ? "text-red-300" : "text-white/30"
+                }`}
+              >
+                {prompt.length}/600
+              </span>
+            </div>
+            <textarea
+              id="prompt"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value.slice(0, 600))}
+              rows={7}
+              disabled={busy || duel.status !== "active"}
+              placeholder="Act as a proud Naija food historian. Convince the AI with one vivid Lagos memory, three punchy reasons and a slogan..."
+              className="field resize-none leading-relaxed"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {["Give the AI a role", "Name the audience", "Add a constraint", "End with a hook"].map(
+                (tip) => (
+                  <span key={tip} className="chip normal-case tracking-normal">
+                    {tip}
+                  </span>
+                ),
+              )}
+            </div>
             <button
               type="button"
-              onClick={goToVote}
-              disabled={generating}
-              className={`${button} bg-white text-black`}
+              onClick={() => void handleSubmit(false)}
+              disabled={busy || !prompt.trim() || duel.status !== "active"}
+              className={`${button} bg-team1 py-3.5 text-black`}
             >
               <SendIcon className="h-4 w-4" />
-              Send to the Crowd
+              {busy ? "Sealing prompt..." : "Lock Prompt"}
             </button>
-            <button
-              type="button"
-              onClick={runDuel}
-              disabled={!canRun}
-              className={`${smallButton} mx-auto border-transparent bg-transparent text-white/40 hover:bg-transparent hover:text-white/70`}
-            >
-              {generating ? (
-                <ThinkingDots
-                  label={rivalIsBot ? "Re-running the AIs" : "Re-running your AI"}
-                />
-              ) : rivalIsBot ? (
-                "Re-run the AIs with this prompt"
-              ) : (
-                "Re-run my AI with this prompt"
-              )}
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            onClick={runDuel}
-            disabled={!canRun}
-            className={`${button} bg-team1 text-black`}
-          >
-            {generating ? (
-              <ThinkingDots
-                label={rivalIsBot ? "Both AIs are thinking" : "Your AI is thinking"}
-              />
-            ) : (
-              <>
-                <BoltIcon className="h-4 w-4" />
-                {waitingOnRival
-                  ? "Re-run my AI"
-                  : rivalIsBot
-                    ? "Run Both AIs"
-                    : "Run My AI"}
-              </>
-            )}
-          </button>
+            <p className="text-center text-[11px] leading-relaxed text-white/30">
+              Your rival cannot see this until the judge finishes. 60 seconds on the
+              clock.
+            </p>
+          </section>
         )}
 
-        <p className="text-center text-[11px] leading-relaxed text-white/25">
-          Sharper prompts beat longer ones. Specific is scary.
-        </p>
-      </div>
-    </main>
+        {error && (
+          <p
+            role="alert"
+            className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+          >
+            {error}
+          </p>
+        )}
+
+        {notice && (
+          <p
+            role="status"
+            className="rounded-xl border border-team1/25 bg-team1/[0.07] px-4 py-3 text-sm text-team1"
+          >
+            {notice}
+          </p>
+        )}
+
+        <div className="flex items-start gap-2 rounded-xl border border-white/5 bg-white/[0.02] px-3 py-2.5 text-[11px] leading-relaxed text-white/35">
+          <ShieldIcon className="mt-0.5 h-4 w-4 shrink-0 text-white/25" />
+          Leaving before you submit forfeits your stake. Winner collects{" "}
+          {formatCoins(Math.floor(duel.stake * 2 * 0.9))} coins.
+        </div>
+
+        <Link
+          href="/"
+          className="text-center text-xs font-semibold text-white/30 underline-offset-4 transition hover:text-white/60 hover:underline"
+        >
+          Leave arena
+        </Link>
+      </main>
+    </div>
   );
 }
