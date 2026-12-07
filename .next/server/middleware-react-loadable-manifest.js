@@ -1,1 +1,1 @@
-self.__REACT_LOADABLE_MANIFEST="{}"
+self.__REACT_LOADABLE_MANIFEST='{"components\\\\stick-fight\\\\PhaserArena.tsx -> ./phaser-scene":{"id":2374,"files":["static/chunks/8f005c66.af4709fcbcd118ca.js","static/chunks/374.ef3f2ac034060012.js"]},"lib\\\\stick-fight\\\\audio.ts -> howler":{"id":1435,"files":["static/chunks/435.68d9cfa8ac62d749.js"]}}';

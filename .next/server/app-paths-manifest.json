@@ -1,9 +1,17 @@
 {
-  "/page": "app/page.js",
+  "/_not-found/page": "app/_not-found/page.js",
+  "/boss/page": "app/boss/page.js",
+  "/create/page": "app/create/page.js",
   "/duel/[code]/page": "app/duel/[code]/page.js",
-  "/results/[code]/page": "app/results/[code]/page.js",
-  "/leaderboard/page": "app/leaderboard/page.js",
   "/favicon.ico/route": "app/favicon.ico/route.js",
+  "/page": "app/page.js",
+  "/leaderboard/page": "app/leaderboard/page.js",
+  "/lobby/[code]/page": "app/lobby/[code]/page.js",
   "/plans/page": "app/plans/page.js",
-  "/boss/page": "app/boss/page.js"
+  "/results/[code]/page": "app/results/[code]/page.js",
+  "/api/voice/route": "app/api/voice/route.js",
+  "/api/boss/route": "app/api/boss/route.js",
+  "/api/judge/route": "app/api/judge/route.js",
+  "/api/voice/status/route": "app/api/voice/status/route.js",
+  "/duel/stick-fight/page": "app/duel/stick-fight/page.js"
 }

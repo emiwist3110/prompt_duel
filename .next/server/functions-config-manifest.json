@@ -1,0 +1,1 @@
+{"version":1,"functions":{"/api/boss":{"maxDuration":30},"/api/voice":{"maxDuration":30},"/api/judge":{"maxDuration":30},"/api/voice/status":{}}}

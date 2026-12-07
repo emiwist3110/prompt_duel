@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
+import { motion } from "framer-motion";
 import { LoadingScreen } from "@/components/ScreenState";
 import PlanBadge from "@/components/PlanBadge";
 import {
@@ -15,6 +16,7 @@ import {
   RobotIcon,
   ShieldIcon,
   SparklesIcon,
+  SwordIcon,
   TrophyIcon,
   UsersIcon,
 } from "@/components/icons";
@@ -438,6 +440,56 @@ export default function HomePage() {
             Play vs AI Boss
           </button>
         </section>
+
+        <Link
+          href="/duel/stick-fight"
+          className="group relative overflow-hidden rounded-3xl border border-team1/25 bg-gradient-to-br from-team1/[0.14] via-card to-card p-5 transition hover:border-team1/45 hover:shadow-[0_0_40px_rgba(255,214,10,0.10)]"
+        >
+          <div className="pointer-events-none absolute -right-14 -top-16 h-44 w-44 rounded-full bg-team1/15 blur-3xl" />
+          <div className="pointer-events-none absolute -bottom-16 left-0 h-40 w-40 rounded-full bg-team2/10 blur-3xl" />
+          <div className="relative flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-team1/30 bg-team1/10 px-2.5 py-1 text-[9px] font-black uppercase tracking-[0.2em] text-team1">
+                <SparklesIcon className="h-3 w-3" />
+                New mode
+              </span>
+              <h2 className="mt-2 text-3xl font-black uppercase italic leading-none tracking-tight text-white">
+                Stick <span className="text-team1">Fight</span>
+              </h2>
+              <p className="mt-2 max-w-xs text-sm leading-relaxed text-white/55">
+                Forge a stick fighter from one prompt, trash-talk six AI egos, then
+                settle it in a best-of-three Phaser arena.
+              </p>
+            </div>
+            <motion.span
+              aria-hidden
+              animate={{ y: [0, -4, 0] }}
+              transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }}
+              className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-team1/25 bg-black/30 text-team1 shadow-[0_0_30px_rgba(255,214,10,0.12)]"
+            >
+              <SwordIcon className="h-8 w-8" />
+            </motion.span>
+          </div>
+          <div className="relative mt-4 flex flex-wrap items-center gap-2">
+            {["Phaser arena", "6 AI rivals", "No coins needed"].map((tag) => (
+              <span
+                key={tag}
+                className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.1em] text-white/45"
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+          <div className="relative mt-3 flex items-center justify-between gap-3 border-t border-white/10 pt-3">
+            <span className="min-w-0 flex-1 truncate text-[10px] font-bold uppercase tracking-[0.16em] text-white/35">
+              VS Grok, Claude, Meta AI, ChatGPT, DeepSeek, Qwen
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-black text-team1">
+              Enter arena
+              <ArrowRightIcon className="h-4 w-4 transition group-hover:translate-x-1" />
+            </span>
+          </div>
+        </Link>
 
         {error && (
           <p

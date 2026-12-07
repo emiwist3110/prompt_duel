@@ -229,3 +229,79 @@ export function PlusIcon({ className }: IconProps) {
   );
 }
 
+export function SwordIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="m14.5 3.5 6 6L11 19l-6-6 9.5-9.5Z" />
+      <path d="m5 13-2 2 6 6 2-2M15 8l1 1M7 21l-2-2" />
+    </Icon>
+  );
+}
+
+export function GamepadIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="M7 8h10a5 5 0 0 1 4.8 6.4l-.9 3.1a2.2 2.2 0 0 1-3.7.8L15 16H9l-2.2 2.3a2.2 2.2 0 0 1-3.7-.8l-.9-3.1A5 5 0 0 1 7 8Z" />
+      <path d="M8 11v4M6 13h4M16 12h.01M18 14h.01" />
+    </Icon>
+  );
+}
+
+export function MusicIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="M9 18V5l10-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="16" cy="16" r="3" />
+    </Icon>
+  );
+}
+
+export function VolumeIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+      <path d="M15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12" />
+    </Icon>
+  );
+}
+
+export function VolumeXIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+      <path d="m16 9 5 6M21 9l-5 6" />
+    </Icon>
+  );
+}
+
+export function MicIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <rect x="9" y="2.5" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0" />
+      <path d="M12 18v3M8 21h8" />
+    </Icon>
+  );
+}
+
+export function MicOffIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="M15 9.5V5.5a3 3 0 0 0-5.8-1.1M9 9v2.5a3 3 0 0 0 4.6 2.6" />
+      <path d="M5 11a7 7 0 0 0 10.6 6M19 11a7 7 0 0 1-.5 2.6" />
+      <path d="M12 18v3M8 21h8" />
+      <path d="m3 3 18 18" />
+    </Icon>
+  );
+}
+
+export function SkipIcon({ className }: IconProps) {
+  return (
+    <Icon className={className}>
+      <path d="m5 4 10 8L5 20V4Z" />
+      <path d="M19 4v16" />
+    </Icon>
+  );
+}
+
